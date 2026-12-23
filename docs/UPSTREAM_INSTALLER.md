@@ -20,7 +20,7 @@ The repository and GitHub release include the **unmodified official Internet Dow
 
 ## What this package is
 
-This is Tonec's official 30-day trial installer for IDM 6.43 Build 21, the same `6.43.21.x` build line as the installed `IDMan.exe` version 6.43.21.8 that the patch was developed and verified against. It is **not modified, cracked, or repacked**. Running it installs the vendor's trial build. The patch workflow (`python dist\idm_patcher.py start`, or `install` as Administrator) then creates the patched runtime for that installed copy.
+This is Tonec's official 30-day trial installer for IDM 6.43 Build 21, the same `6.43.21.x` build line as the installed `IDMan.exe` version 6.43.21.8 that the patch was developed and verified against. It is **not modified, cracked, or repacked**. Running it installs the vendor's trial build. The patch workflow (`dist\idm_patcher.exe start`, or `dist\idm_patcher.exe install` as Administrator) then creates the patched runtime for that installed copy. The native C++ tool needs no Python.
 
 ## Why it is attached
 

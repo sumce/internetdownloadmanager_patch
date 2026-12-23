@@ -1,0 +1,25 @@
+@echo off
+rem Build the native x64 patcher with MSVC (Visual Studio 2022/2026 C++ workload).
+setlocal
+set "ROOT=%~dp0.."
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" (
+  echo vswhere.exe not found. Install Visual Studio C++ Build Tools.
+  exit /b 1
+)
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+if not defined VSDIR (
+  echo MSVC x64 C++ tools were not found.
+  exit /b 1
+)
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
+if errorlevel 1 exit /b 1
+if not exist "%ROOT%\dist" mkdir "%ROOT%\dist"
+if not exist "%ROOT%\build" mkdir "%ROOT%\build"
+cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro ^
+  "%ROOT%\src\idm_patcher.cpp" /Fo:"%ROOT%\build\idm_patcher.obj" ^
+  /Fe:"%ROOT%\dist\idm_patcher.exe" advapi32.lib bcrypt.lib
+if errorlevel 1 exit /b 1
+del /q "%ROOT%\build\idm_patcher.obj" >nul 2>nul
+echo Built: %ROOT%\dist\idm_patcher.exe
+@endlocal

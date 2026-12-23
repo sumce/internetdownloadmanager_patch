@@ -1,6 +1,7 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""IDM 6.43 Build 21 local registration-bypass research tool (Windows x86 build).
+"""LEGACY Python prototype of the IDM 6.43 Build 21 local registration-bypass tool.
+The shipped implementation is now native C++ (dist/idm_patcher.exe); this file is kept for reference.
 Offline lab artifact for the copy installed at the default path on this machine.
 Usage: idm_patcher.py {build,deploy,activate,start,restore,status,install} ...
 Standard library only. Run from a medium-integrity normal PowerShell/cmd.
@@ -16,8 +17,9 @@ DEFAULT_INSTALL = Path(r"C:\Program Files (x86)\Internet Download Manager")
 LOCAL = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
 DEFAULT_DEST = LOCAL / "Programs" / "IDM-Reverse" / "IDM"
 HERE = Path(__file__).resolve().parent
-DEFAULT_PATCHED = HERE / "IDMan.patched.exe"
-DEFAULT_STATE = HERE.parent / "backup" / "original_state.json"
+# Legacy prototype layout: this file lives in legacy/python/; artifacts remain in repo root.
+DEFAULT_PATCHED = HERE.parent.parent / "dist" / "IDMan.patched.exe"
+DEFAULT_STATE = HERE.parent.parent / "backup" / "original_state.json"
 # RVA, original bytes, replacement bytes, explanation
 PATCHES = [
     (0x46EDB4, bytes.fromhex("01000000"), bytes.fromhex("00000000"),

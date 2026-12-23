@@ -1,0 +1,853 @@
+// idm_patcher.cpp - native Win32/Win64 command-line tool for the IDM 6.43.21.8
+// registration-bypass patch. No Python or third-party runtime is required.
+//
+// Build (x64 Native Tools Prompt):
+//   cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE idm_patcher.cpp ^
+//      /Fe:idm_patcher.exe advapi32.lib bcrypt.lib
+//
+// Commands: build, deploy, activate, start, restore, install, status
+//
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "bcrypt.lib")
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const wchar_t* kVersion = L"1.1.0-native";
+constexpr const wchar_t* kSourceSha =
+    L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
+constexpr const wchar_t* kPatchedSha =
+    L"613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96";
+constexpr const wchar_t* kDefaultInstall =
+    L"C:\\Program Files (x86)\\Internet Download Manager";
+constexpr const wchar_t* kMainKey = L"Software\\DownloadManager";
+constexpr const wchar_t* kRunKey =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+const wchar_t* const kHiddenGuids[] = {
+    L"{79873CC5-3951-43ED-BDF9-D8759474B6FD}",
+    L"{07999AC3-058B-40BF-984F-69EB1E554CA7}",
+    L"{E6871B76-C3C8-44DD-B947-ABFFE144860D}",
+    L"{84797876-C678-1780-A556-0CD06786780F}",
+};
+
+const wchar_t* const kHiddenValues[] = {
+    L"MData", L"Version", L"Version32", L"bshexmsg", L"Therad", L"Model",
+};
+
+const wchar_t* const kMainValues[] = {
+    L"FName", L"LName", L"Email", L"Serial", L"ExePath", L"idmvers",
+    L"radxcnt", L"nExpDt", L"nLst", L"bshexmsg", L"CheckUpdtVM",
+};
+
+struct AppError : std::runtime_error {
+    explicit AppError(const std::string& s) : std::runtime_error(s) {}
+};
+
+std::string to_narrow(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring hex_bytes(const uint8_t* data, size_t len) {
+    static const wchar_t* digits = L"0123456789abcdef";
+    std::wstring out;
+    out.reserve(len * 2);
+    for (size_t i = 0; i < len; ++i) {
+        out.push_back(digits[data[i] >> 4]);
+        out.push_back(digits[data[i] & 0xF]);
+    }
+    return out;
+}
+
+std::vector<uint8_t> from_hex(const std::wstring& h) {
+    if (h.size() % 2) throw AppError("internal: odd hex length");
+    auto nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        throw AppError("internal: bad hex digit");
+    };
+    std::vector<uint8_t> out(h.size() / 2);
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = static_cast<uint8_t>((nibble(h[2 * i]) << 4) | nibble(h[2 * i + 1]));
+    }
+    return out;
+}
+
+uint32_t rd32(const std::vector<uint8_t>& d, size_t off) {
+    if (off + 4 > d.size()) throw AppError("truncated PE image");
+    return static_cast<uint32_t>(d[off]) | (static_cast<uint32_t>(d[off + 1]) << 8) |
+           (static_cast<uint32_t>(d[off + 2]) << 16) | (static_cast<uint32_t>(d[off + 3]) << 24);
+}
+
+void wr32(std::vector<uint8_t>& d, size_t off, uint32_t v) {
+    if (off + 4 > d.size()) throw AppError("truncated PE image");
+    d[off] = static_cast<uint8_t>(v & 0xFF);
+    d[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    d[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    d[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+std::vector<uint8_t> read_file(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) throw AppError("cannot open file for reading: " + to_narrow(p.wstring()));
+    f.seekg(0, std::ios::end);
+    std::streamoff n = f.tellg();
+    if (n < 0) throw AppError("cannot determine file size: " + to_narrow(p.wstring()));
+    f.seekg(0, std::ios::beg);
+    std::vector<uint8_t> d(static_cast<size_t>(n));
+    if (n > 0) f.read(reinterpret_cast<char*>(d.data()), n);
+    if (!f) throw AppError("read failed: " + to_narrow(p.wstring()));
+    return d;
+}
+
+void write_file(const fs::path& p, const void* data, size_t len) {
+    std::error_code ec;
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) throw AppError("cannot open file for writing: " + to_narrow(p.wstring()));
+    if (len) f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+    if (!f) throw AppError("write failed: " + to_narrow(p.wstring()));
+}
+
+std::wstring sha256_file(const fs::path& p) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    auto close_alg = [&]() {
+        if (hash) { BCryptDestroyHash(hash); hash = nullptr; }
+        if (alg) { BCryptCloseAlgorithmProvider(alg, 0); alg = nullptr; }
+    };
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+        throw AppError("BCryptOpenAlgorithmProvider failed");
+    DWORD obj_len = 0, cb = 0, hash_len = 0;
+    if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&obj_len),
+                          sizeof(obj_len), &cb, 0) < 0 ||
+        BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hash_len),
+                          sizeof(hash_len), &cb, 0) < 0) {
+        close_alg();
+        throw AppError("BCryptGetProperty failed");
+    }
+    std::vector<UCHAR> obj(obj_len), digest(hash_len);
+    if (BCryptCreateHash(alg, &hash, obj.data(), static_cast<ULONG>(obj.size()),
+                         nullptr, 0, 0) < 0) {
+        close_alg();
+        throw AppError("BCryptCreateHash failed");
+    }
+    std::ifstream f(p, std::ios::binary);
+    if (!f) { close_alg(); throw AppError("cannot open file for hashing: " + to_narrow(p.wstring())); }
+    std::vector<char> buf(1 << 20);
+    while (f) {
+        f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        std::streamsize got = f.gcount();
+        if (got > 0 && BCryptHashData(hash, reinterpret_cast<PUCHAR>(buf.data()),
+                                      static_cast<ULONG>(got), 0) < 0) {
+            close_alg();
+            throw AppError("BCryptHashData failed");
+        }
+    }
+    if (!f.eof()) { close_alg(); throw AppError("read error while hashing"); }
+    if (BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
+        close_alg();
+        throw AppError("BCryptFinishHash failed");
+    }
+    close_alg();
+    return hex_bytes(digest.data(), digest.size());
+}
+
+size_t rva_to_offset(const std::vector<uint8_t>& d, uint32_t rva) {
+    if (d.size() < 0x100) throw AppError("file too small to be a PE image");
+    if (d[0] != 'M' || d[1] != 'Z') throw AppError("not a PE image (missing MZ)");
+    uint32_t e = rd32(d, 0x3C);
+    if (static_cast<uint64_t>(e) + 24 > d.size()) throw AppError("invalid PE header offset");
+    uint16_t nsec = static_cast<uint16_t>(d[e + 6] | (d[e + 7] << 8));
+    uint16_t optsize = static_cast<uint16_t>(d[e + 20] | (d[e + 21] << 8));
+    size_t so = static_cast<size_t>(e) + 24 + optsize;
+    for (uint16_t i = 0; i < nsec; ++i) {
+        size_t s = so + 40ULL * i;
+        if (s + 40 > d.size()) throw AppError("truncated section table");
+        uint32_t vsize = rd32(d, s + 8);
+        uint32_t va = rd32(d, s + 12);
+        uint32_t rsize = rd32(d, s + 16);
+        uint32_t roff = rd32(d, s + 20);
+        uint32_t span = std::max(vsize, rsize);
+        if (rva >= va && rva - va < span) return static_cast<size_t>(rva - va) + roff;
+    }
+    throw AppError("RVA is not mapped by any PE section");
+}
+
+uint32_t pe_checksum(const std::vector<uint8_t>& d, size_t ck_off) {
+    uint32_t c = 0;
+    for (size_t i = 0; i < d.size(); i += 4) {
+        uint32_t v = 0;
+        if (i != ck_off) {
+            for (size_t j = 0; j < 4 && i + j < d.size(); ++j)
+                v |= static_cast<uint32_t>(d[i + j]) << (8 * j);
+        }
+        c = c + (v & 0xFFFFu) + (v >> 16);
+        c = (c & 0xFFFFu) + (c >> 16);
+    }
+    c = (c & 0xFFFFu) + (c >> 16);
+    return c + static_cast<uint32_t>(d.size());
+}
+
+struct PatchDef {
+    uint32_t rva;
+    std::vector<uint8_t> old_bytes;
+    std::vector<uint8_t> new_bytes;
+    const wchar_t* note;
+};
+
+std::vector<PatchDef> patch_defs() {
+    return {
+        {0x46EDB4, from_hex(L"01000000"), from_hex(L"00000000"),
+         L"dword_86EDB4 initial value: 1(Trial) -> 0(Full)"},
+        {0x4FF47,
+         from_hex(L"a1b4ed8600f7d81bc083e00f83c00f"),
+         from_hex(L"b8ffffff7f90909090909090909090"),
+         L"sub_44FF00 trial limit dword_86EDB8 -> 0x7FFFFFFF"},
+        {0x125170, from_hex(L"558bec"), from_hex(L"31c0c3"),
+         L"sub_525170 online serial-validation thread -> return 0"},
+    };
+}
+
+std::wstring build_patched(const fs::path& source, const fs::path& output) {
+    std::vector<uint8_t> raw = read_file(source);
+    std::wstring src_hash = sha256_file(source);
+    if (src_hash != kSourceSha) {
+        throw AppError("unsupported source build: sha256=" + to_narrow(src_hash) +
+                       " (expected " + to_narrow(kSourceSha) + " for IDM 6.43.21.8)");
+    }
+    for (const auto& p : patch_defs()) {
+        size_t off = rva_to_offset(raw, p.rva);
+        if (off + p.old_bytes.size() > raw.size() ||
+            std::memcmp(raw.data() + off, p.old_bytes.data(), p.old_bytes.size()) != 0) {
+            throw AppError("unexpected original bytes at RVA 0x" + to_narrow(
+                               [&] { std::wostringstream o; o << std::hex << std::uppercase << p.rva; return o.str(); }()));
+        }
+        std::memcpy(raw.data() + off, p.new_bytes.data(), p.new_bytes.size());
+        std::wcout << L"[+] RVA 0x" << std::hex << std::uppercase << std::setw(8)
+                   << std::setfill(L'0') << p.rva << L" -> file 0x" << std::setw(8) << off
+                   << L": " << hex_bytes(p.old_bytes.data(), p.old_bytes.size()) << L" => "
+                   << hex_bytes(p.new_bytes.data(), p.new_bytes.size()) << L"  (" << p.note
+                   << L")\n" << std::dec << std::setfill(L' ');
+    }
+    uint32_t e = rd32(raw, 0x3C);
+    size_t ck_off = static_cast<size_t>(e) + 24 + 64;
+    if (ck_off + 4 > raw.size()) throw AppError("truncated optional header");
+    wr32(raw, ck_off, 0);
+    uint32_t ck = pe_checksum(raw, ck_off);
+    wr32(raw, ck_off, ck);
+    write_file(output, raw.data(), raw.size());
+    std::wstring out_hash = sha256_file(output);
+    if (out_hash != kPatchedSha) {
+        throw AppError("patched output hash mismatch: " + to_narrow(out_hash));
+    }
+    std::wcout << L"[+] wrote " << output.wstring() << L" (" << raw.size() << L" bytes)\n"
+               << L"    sha256 " << out_hash << L"\n    PE checksum 0x" << std::hex
+               << std::uppercase << std::setw(8) << std::setfill(L'0') << ck << std::dec
+               << std::setfill(L' ') << L"\n";
+    return out_hash;
+}
+
+// ---------------------------------------------------------------------------
+// Registry backup / activation / restore
+// ---------------------------------------------------------------------------
+
+struct RegValue {
+    bool present = false;
+    DWORD type = 0;
+    std::vector<uint8_t> data;
+};
+
+struct BackupState {
+    std::map<std::wstring, RegValue> main;
+    RegValue run;
+    std::map<std::wstring, std::map<std::wstring, RegValue>> hidden;
+};
+
+std::wstring win32_error_text(LONG err) {
+    wchar_t* buf = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                       FORMAT_MESSAGE_IGNORE_INSERTS,
+                   nullptr, static_cast<DWORD>(err), 0, reinterpret_cast<LPWSTR>(&buf), 0,
+                   nullptr);
+    std::wstring s = buf ? buf : L"unknown error";
+    if (buf) LocalFree(buf);
+    while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n' || s.back() == L' '))
+        s.pop_back();
+    return s;
+}
+
+[[noreturn]] void throw_win32(const char* what, LONG err) {
+    throw AppError(std::string(what) + " failed: " + to_narrow(win32_error_text(err)) +
+                   " (" + std::to_string(err) + ")");
+}
+
+RegValue query_value(HKEY k, const wchar_t* name) {
+    RegValue v;
+    DWORD type = 0, cb = 0;
+    LONG r = RegQueryValueExW(k, name, nullptr, &type, nullptr, &cb);
+    if (r == ERROR_FILE_NOT_FOUND) return v;
+    if (r != ERROR_SUCCESS) throw_win32("RegQueryValueExW(size)", r);
+    std::vector<uint8_t> data(cb ? cb : 1);
+    r = RegQueryValueExW(k, name, nullptr, &type, data.data(), &cb);
+    if (r != ERROR_SUCCESS) throw_win32("RegQueryValueExW(data)", r);
+    data.resize(cb);
+    v.present = true;
+    v.type = type;
+    v.data = std::move(data);
+    return v;
+}
+
+std::vector<std::wstring> enum_value_names(HKEY k) {
+    std::vector<std::wstring> names;
+    for (DWORD i = 0;; ++i) {
+        std::vector<wchar_t> name(1024);
+        DWORD cch = static_cast<DWORD>(name.size());
+        LONG r = RegEnumValueW(k, i, name.data(), &cch, nullptr, nullptr, nullptr, nullptr);
+        if (r == ERROR_NO_MORE_ITEMS) break;
+        if (r == ERROR_MORE_DATA) {
+            name.resize(cch + 1);
+            cch = static_cast<DWORD>(name.size());
+            r = RegEnumValueW(k, i, name.data(), &cch, nullptr, nullptr, nullptr, nullptr);
+        }
+        if (r != ERROR_SUCCESS) throw_win32("RegEnumValueW", r);
+        names.emplace_back(name.data(), cch);
+    }
+    return names;
+}
+
+HKEY open_hidden_read(const wchar_t* guid) {
+    HKEY k = nullptr;
+    std::wstring sub = std::wstring(L"Software\\Classes\\CLSID\\") + guid;
+    LONG r = RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0,
+                           KEY_READ | KEY_WOW64_32KEY, &k);
+    if (r == ERROR_FILE_NOT_FOUND) return nullptr;
+    if (r != ERROR_SUCCESS) throw_win32("RegOpenKeyExW(hidden read)", r);
+    return k;
+}
+
+HKEY open_hidden_write(const wchar_t* guid, bool create = false) {
+    HKEY k = nullptr;
+    std::wstring sub = std::wstring(L"Software\\Classes\\CLSID\\") + guid;
+    LONG r;
+    if (create)
+        r = RegCreateKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, nullptr, 0,
+                            KEY_ALL_ACCESS | KEY_WOW64_32KEY, nullptr, &k, nullptr);
+    else
+        r = RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0,
+                          KEY_ALL_ACCESS | KEY_WOW64_32KEY, &k);
+    if (r == ERROR_FILE_NOT_FOUND) return nullptr;
+    if (r != ERROR_SUCCESS) throw_win32("open hidden key for write", r);
+    return k;
+}
+
+BackupState take_snapshot() {
+    BackupState st;
+    HKEY k = nullptr;
+    LONG r = RegOpenKeyExW(HKEY_CURRENT_USER, kMainKey, 0, KEY_READ, &k);
+    if (r != ERROR_SUCCESS) throw_win32("RegOpenKeyExW(DownloadManager)", r);
+    for (const wchar_t* name : kMainValues) st.main[name] = query_value(k, name);
+    RegCloseKey(k);
+
+    HKEY rk = nullptr;
+    r = RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &rk);
+    if (r == ERROR_SUCCESS) {
+        st.run = query_value(rk, L"IDMan");
+        RegCloseKey(rk);
+    }
+
+    for (const wchar_t* guid : kHiddenGuids) {
+        auto& target = st.hidden[guid];
+        HKEY hk = open_hidden_read(guid);
+        if (!hk) continue;
+        for (const auto& name : enum_value_names(hk)) target[name] = query_value(hk, name.c_str());
+        RegCloseKey(hk);
+    }
+    return st;
+}
+
+std::vector<std::string> split_pipe(const std::string& line) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        size_t pos = line.find('|', start);
+        if (pos == std::string::npos) { out.push_back(line.substr(start)); break; }
+        out.push_back(line.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return out;
+}
+
+std::string ascii(const std::wstring& w) {
+    std::string s;
+    s.reserve(w.size());
+    for (wchar_t c : w) s.push_back(static_cast<char>(c & 0x7F));
+    return s;
+}
+
+std::wstring from_ascii(const std::string& s) {
+    return std::wstring(s.begin(), s.end());
+}
+
+void save_state(const fs::path& path, const BackupState& st) {
+    std::ostringstream out;
+    out << "# idm_patcher native backup state v1\n";
+    for (const wchar_t* name : kMainValues) {
+        auto it = st.main.find(name);
+        RegValue empty;
+        const RegValue& v = it == st.main.end() ? empty : it->second;
+        out << "main|" << ascii(name) << "|";
+        if (!v.present) out << "ABSENT\n";
+        else out << v.type << "|" << ascii(hex_bytes(v.data.data(), v.data.size())) << "\n";
+    }
+    out << "run|";
+    if (!st.run.present) out << "ABSENT\n";
+    else out << st.run.type << "|" << ascii(hex_bytes(st.run.data.data(), st.run.data.size())) << "\n";
+    for (const auto& [guid, values] : st.hidden) {
+        for (const auto& [name, v] : values) {
+            if (!v.present) continue;
+            out << "hidden|" << ascii(guid) << "|" << ascii(name) << "|" << v.type << "|"
+                << ascii(hex_bytes(v.data.data(), v.data.size())) << "\n";
+        }
+    }
+    std::string text = out.str();
+    write_file(path, text.data(), text.size());
+}
+
+BackupState load_state(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw AppError("cannot open backup state: " + to_narrow(path.wstring()));
+    BackupState st;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        auto fld = split_pipe(line);
+        if (fld[0] == "main" && fld.size() >= 3) {
+            RegValue v;
+            if (fld[2] != "ABSENT") {
+                if (fld.size() < 4) throw AppError("malformed main state line");
+                v.present = true;
+                v.type = static_cast<DWORD>(std::stoul(fld[2]));
+                v.data = from_hex(from_ascii(fld[3]));
+            }
+            st.main[from_ascii(fld[1])] = std::move(v);
+        } else if (fld[0] == "run" && fld.size() >= 2) {
+            if (fld[1] != "ABSENT") {
+                if (fld.size() < 3) throw AppError("malformed run state line");
+                st.run.present = true;
+                st.run.type = static_cast<DWORD>(std::stoul(fld[1]));
+                st.run.data = from_hex(from_ascii(fld[2]));
+            }
+        } else if (fld[0] == "hidden" && fld.size() >= 5) {
+            RegValue v;
+            v.present = true;
+            v.type = static_cast<DWORD>(std::stoul(fld[3]));
+            v.data = from_hex(from_ascii(fld[4]));
+            st.hidden[from_ascii(fld[1])][from_ascii(fld[2])] = std::move(v);
+        }
+    }
+    return st;
+}
+
+BackupState load_or_snapshot(const fs::path& state_path) {
+    if (fs::exists(state_path)) return load_state(state_path);
+    BackupState st = take_snapshot();
+    save_state(state_path, st);
+    std::wcout << L"[*] saved original registry state -> " << state_path.wstring() << L"\n";
+    return st;
+}
+
+void set_raw_value(HKEY k, const wchar_t* name, const RegValue& v) {
+    if (!v.present) {
+        LONG r = RegDeleteValueW(k, name);
+        if (r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND)
+            throw_win32("RegDeleteValueW", r);
+        return;
+    }
+    DWORD cb = static_cast<DWORD>(v.data.size());
+    LONG r = RegSetValueExW(k, name, 0, v.type, cb ? v.data.data() : nullptr, cb);
+    if (r != ERROR_SUCCESS) throw_win32("RegSetValueExW(raw)", r);
+}
+
+int clean_cache() {
+    int removed = 0;
+    for (const wchar_t* guid : kHiddenGuids) {
+        HKEY k = open_hidden_write(guid);
+        if (!k) continue;
+        for (const wchar_t* name : kHiddenValues) {
+            if (RegDeleteValueW(k, name) == ERROR_SUCCESS) ++removed;
+        }
+        RegCloseKey(k);
+    }
+    HKEY main = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kMainKey, 0, KEY_SET_VALUE, &main) == ERROR_SUCCESS) {
+        for (const wchar_t* name : {L"nExpDt", L"nLst", L"bshexmsg", L"CheckUpdtVM"}) {
+            if (RegDeleteValueW(main, name) == ERROR_SUCCESS) ++removed;
+        }
+        RegCloseKey(main);
+    }
+    return removed;
+}
+
+void set_sz(HKEY k, const wchar_t* name, const std::wstring& value) {
+    DWORD cb = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+    LONG r = RegSetValueExW(k, name, 0, REG_SZ,
+                            reinterpret_cast<const BYTE*>(value.c_str()), cb);
+    if (r != ERROR_SUCCESS) throw_win32("RegSetValueExW(REG_SZ)", r);
+}
+
+struct Identity {
+    std::wstring first, last, email, serial;
+};
+
+Identity default_identity() {
+    return {L"Codex", L"Research", L"codex@example.invalid", L"Q7MRT-4VXKP-9HZND-2WCFJ"};
+}
+
+void validate_identity(const Identity& id) {
+    if (id.first.empty() || id.last.empty() || id.email.empty())
+        throw AppError("first name, last name and email must not be empty");
+    const std::wstring& s = id.serial;
+    if (s.size() != 23 || s[5] != L'-' || s[11] != L'-' || s[17] != L'-')
+        throw AppError("serial must be XXXXX-XXXXX-XXXXX-XXXXX (23 chars, hyphens at 5/11/17)");
+    for (wchar_t c : s) {
+        bool ok = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+                  (c >= L'0' && c <= L'9') || c == L'-';
+        if (!ok) throw AppError("serial contains an unsupported character");
+    }
+}
+
+void activate(const fs::path& state_path, const fs::path& target_exe, const Identity& id) {
+    validate_identity(id);
+    load_or_snapshot(state_path);
+    int removed = clean_cache();
+    std::wcout << L"[*] cleared cached licence/trial values: " << removed << L"\n";
+    HKEY k = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, kMainKey, 0, nullptr, 0,
+                             KEY_SET_VALUE | KEY_QUERY_VALUE, nullptr, &k, nullptr);
+    if (r != ERROR_SUCCESS) throw_win32("open DownloadManager key for write", r);
+    try {
+        set_sz(k, L"FName", id.first);
+        set_sz(k, L"LName", id.last);
+        set_sz(k, L"Email", id.email);
+        set_sz(k, L"Serial", id.serial);
+        set_sz(k, L"ExePath", target_exe.wstring());
+        set_sz(k, L"idmvers", L"v6.43b21 Full");
+    } catch (...) {
+        RegCloseKey(k);
+        throw;
+    }
+    RegCloseKey(k);
+    HKEY run = nullptr;
+    r = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &run, nullptr);
+    if (r != ERROR_SUCCESS) throw_win32("open Run key for write", r);
+    try {
+        set_sz(run, L"IDMan", target_exe.wstring() + L" /onboot");
+    } catch (...) {
+        RegCloseKey(run);
+        throw;
+    }
+    RegCloseKey(run);
+    std::wcout << L"[+] registered: " << id.first << L" " << id.last << L" <" << id.email
+               << L">  S/N " << id.serial << L"\n";
+}
+
+void restore_registry(const fs::path& state_path) {
+    BackupState st = load_state(state_path);
+    HKEY k = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, kMainKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                             &k, nullptr);
+    if (r != ERROR_SUCCESS) throw_win32("open DownloadManager key for restore", r);
+    try {
+        for (const wchar_t* name : kMainValues) {
+            auto it = st.main.find(name);
+            if (it != st.main.end()) set_raw_value(k, name, it->second);
+        }
+    } catch (...) { RegCloseKey(k); throw; }
+    RegCloseKey(k);
+
+    HKEY run = nullptr;
+    r = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &run, nullptr);
+    if (r != ERROR_SUCCESS) throw_win32("open Run key for restore", r);
+    try { set_raw_value(run, L"IDMan", st.run); }
+    catch (...) { RegCloseKey(run); throw; }
+    RegCloseKey(run);
+
+    for (const wchar_t* guid : kHiddenGuids) {
+        auto it = st.hidden.find(guid);
+        bool have_saved = it != st.hidden.end() && !it->second.empty();
+        HKEY hk = open_hidden_write(guid, have_saved);
+        if (!hk) continue;
+        // Delete every current value in this IDM-owned cache key.
+        for (;;) {
+            std::vector<wchar_t> name(1024);
+            DWORD cch = static_cast<DWORD>(name.size());
+            LONG er = RegEnumValueW(hk, 0, name.data(), &cch, nullptr, nullptr, nullptr, nullptr);
+            if (er == ERROR_NO_MORE_ITEMS) break;
+            if (er != ERROR_SUCCESS) { RegCloseKey(hk); throw_win32("RegEnumValueW(restore)", er); }
+            LONG dr = RegDeleteValueW(hk, name.data());
+            if (dr != ERROR_SUCCESS && dr != ERROR_FILE_NOT_FOUND) {
+                RegCloseKey(hk);
+                throw_win32("RegDeleteValueW(restore)", dr);
+            }
+        }
+        if (have_saved) {
+            try {
+                for (const auto& [name, v] : it->second) set_raw_value(hk, name.c_str(), v);
+            } catch (...) { RegCloseKey(hk); throw; }
+        }
+        RegCloseKey(hk);
+    }
+    std::wcout << L"[+] registry restored from " << state_path.wstring() << L"\n";
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+struct Options {
+    std::wstring command;
+    std::map<std::wstring, std::wstring> kv;
+};
+
+fs::path exe_dir() {
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0 || n >= buf.size()) throw AppError("GetModuleFileNameW failed");
+    return fs::path(buf.data(), buf.data() + n).parent_path();
+}
+
+fs::path local_appdata() {
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0 || n >= buf.size()) throw AppError("LOCALAPPDATA is not set");
+    return fs::path(std::wstring(buf.data(), n));
+}
+
+std::wstring opt(const Options& o, const wchar_t* key, const std::wstring& def = L"") {
+    auto it = o.kv.find(key);
+    return it == o.kv.end() ? def : it->second;
+}
+
+bool has_opt(const Options& o, const wchar_t* key) {
+    return o.kv.find(key) != o.kv.end();
+}
+
+void deploy_runtime(const fs::path& source_install, const fs::path& dest,
+                    const fs::path& patched) {
+    if (!fs::exists(source_install / L"IDMan.exe"))
+        throw AppError("source install not found: " + to_narrow((source_install / L"IDMan.exe").wstring()));
+    if (!fs::exists(patched)) {
+        std::wcout << L"[*] building patched exe\n";
+        build_patched(source_install / L"IDMan.exe", patched);
+    }
+    if (sha256_file(patched) != kPatchedSha)
+        throw AppError("patched binary hash mismatch");
+    if (fs::exists(dest)) std::wcout << L"[*] refreshing " << dest.wstring() << L"\n";
+    else std::wcout << L"[*] copying " << source_install.wstring() << L" -> " << dest.wstring() << L"\n";
+    std::error_code ec;
+    fs::create_directories(dest, ec);
+    if (ec) throw AppError("cannot create dest dir: " + ec.message());
+    fs::copy(source_install, dest, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) throw AppError("copy install tree failed: " + ec.message());
+    fs::copy_file(patched, dest / L"IDMan.exe", fs::copy_options::overwrite_existing, ec);
+    if (ec) throw AppError("copy patched exe failed: " + ec.message());
+    std::wcout << L"[+] portable patched runtime ready: " << (dest / L"IDMan.exe").wstring()
+               << L"\n    sha256 " << sha256_file(dest / L"IDMan.exe") << L"\n";
+}
+
+bool launch_process(const fs::path& exe, const fs::path& cwd, DWORD& pid) {
+    std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(exe.wstring().c_str(), cmdbuf.data(), nullptr, nullptr, FALSE, 0,
+                             nullptr, cwd.wstring().c_str(), &si, &pi);
+    if (!ok) return false;
+    pid = pi.dwProcessId;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+void print_help() {
+    std::wcout
+        << L"idm_patcher " << kVersion << L" - native C++/Win32 tool for IDM 6.43.21.8\n\n"
+        << L"Usage: idm_patcher.exe <command> [--option value ...]\n\n"
+        << L"Commands:\n"
+        << L"  build      Rebuild patched IDMan.exe from the exact original; verifies SHA-256 and PE checksum\n"
+        << L"  deploy     Copy installed IDM to a portable directory and overwrite its IDMan.exe with the patched build\n"
+        << L"  activate   Snapshot registry (first run), clear stale license cache, write registration fields\n"
+        << L"  start      Deploy if needed, activate, and launch the patched runtime (default workflow)\n"
+        << L"  restore    Restore registry values saved in the per-user backup state\n"
+        << L"  install    Backup and replace the actual installed IDMan.exe in place (Administrator)\n"
+        << L"  status     Show hashes and backup state path\n\n"
+        << L"Common options:\n"
+        << L"  --state PATH            Backup state file (default %LOCALAPPDATA%\\IDM-Reverse\\state\\original_state.ini)\n"
+        << L"  --patched EXE           Patched artifact (default: IDMan.patched.exe next to this tool)\n"
+        << L"  --source-install DIR    Original install dir (default C:\\Program Files (x86)\\Internet Download Manager)\n"
+        << L"  --dest DIR              Portable runtime dir (default %LOCALAPPDATA%\\Programs\\IDM-Reverse\\IDM)\n"
+        << L"  --first / --last / --email / --serial   Registration identity (default Codex Research / example serial)\n"
+        << L"  --source EXE            build: source binary; --output EXE: build destination\n"
+        << L"  --target DIR            install: target install directory\n"
+        << L"  --help                  Show this help; --version print version\n";
+}
+
+int run(const Options& o) {
+    const fs::path tool_dir = exe_dir();
+    const fs::path backup_root = local_appdata() / L"IDM-Reverse" / L"state";
+    const fs::path state_path = fs::path(opt(o, L"--state", (backup_root / L"original_state.ini").wstring()));
+    const fs::path patched = fs::path(opt(o, L"--patched", (tool_dir / L"IDMan.patched.exe").wstring()));
+    const fs::path install_dir(opt(o, L"--source-install", kDefaultInstall));
+    const fs::path dest(opt(o, L"--dest", (local_appdata() / L"Programs" / L"IDM-Reverse" / L"IDM").wstring()));
+
+    if (o.command == L"build") {
+        fs::path src = o.kv.count(L"--source") ? fs::path(opt(o, L"--source")) : install_dir / L"IDMan.exe";
+        fs::path dst = o.kv.count(L"--output") ? fs::path(opt(o, L"--output")) : patched;
+        build_patched(src, dst);
+        return 0;
+    }
+    if (o.command == L"deploy") {
+        deploy_runtime(install_dir, dest, patched);
+        return 0;
+    }
+    if (o.command == L"activate") {
+        Identity id = default_identity();
+        if (o.kv.count(L"--first")) id.first = opt(o, L"--first");
+        if (o.kv.count(L"--last")) id.last = opt(o, L"--last");
+        if (o.kv.count(L"--email")) id.email = opt(o, L"--email");
+        if (o.kv.count(L"--serial")) id.serial = opt(o, L"--serial");
+        fs::path target = o.kv.count(L"--exe") ? fs::path(opt(o, L"--exe")) : dest / L"IDMan.exe";
+        target = fs::absolute(target);
+        activate(state_path, target, id);
+        return 0;
+    }
+    if (o.command == L"start") {
+        fs::path exe = dest / L"IDMan.exe";
+        if (!fs::exists(exe)) deploy_runtime(install_dir, dest, patched);
+        if (sha256_file(exe) != kPatchedSha)
+            throw AppError("runtime exe is not the patched build; run deploy first");
+        Identity id = default_identity();
+        if (o.kv.count(L"--first")) id.first = opt(o, L"--first");
+        if (o.kv.count(L"--last")) id.last = opt(o, L"--last");
+        if (o.kv.count(L"--email")) id.email = opt(o, L"--email");
+        if (o.kv.count(L"--serial")) id.serial = opt(o, L"--serial");
+        activate(state_path, exe, id);
+        DWORD pid = 0;
+        if (!launch_process(exe, dest, pid))
+            throw_win32("CreateProcessW(IDMan.exe)", GetLastError());
+        std::wcout << L"[+] started patched IDM, pid " << pid << L"\n";
+        return 0;
+    }
+    if (o.command == L"restore") {
+        restore_registry(state_path);
+        return 0;
+    }
+    if (o.command == L"install") {
+        fs::path target_dir(opt(o, L"--target", kDefaultInstall));
+        fs::path target = target_dir / L"IDMan.exe";
+        if (!fs::exists(target)) throw AppError("target IDMan.exe not found");
+        if (sha256_file(target) == kPatchedSha) {
+            std::wcout << L"[*] already patched: " << target.wstring() << L"\n";
+        } else {
+            fs::path backup = state_path.parent_path() / L"IDMan.original.exe";
+            std::error_code ec;
+            fs::create_directories(backup.parent_path(), ec);
+            if (!fs::exists(backup)) {
+                fs::copy_file(target, backup, fs::copy_options::overwrite_existing, ec);
+                if (ec) throw AppError("cannot back up original exe: " + ec.message());
+            }
+            fs::path tmp = target_dir / L"IDMan.exe.patchtmp";
+            fs::copy_file(patched, tmp, fs::copy_options::overwrite_existing, ec);
+            if (ec) throw AppError("cannot write install directory (run elevated as Administrator): " + ec.message());
+            if (!MoveFileExW(tmp.wstring().c_str(), target.wstring().c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                DWORD err = GetLastError();
+                DeleteFileW(tmp.wstring().c_str());
+                throw AppError("cannot replace installed IDMan.exe (run elevated as Administrator): " +
+                               to_narrow(win32_error_text(err)));
+            }
+            std::wcout << L"[+] replaced " << target.wstring() << L"; original backup: " << backup.wstring() << L"\n";
+        }
+        Identity id = default_identity();
+        if (o.kv.count(L"--first")) id.first = opt(o, L"--first");
+        if (o.kv.count(L"--last")) id.last = opt(o, L"--last");
+        if (o.kv.count(L"--email")) id.email = opt(o, L"--email");
+        if (o.kv.count(L"--serial")) id.serial = opt(o, L"--serial");
+        activate(state_path, fs::absolute(target), id);
+        return 0;
+    }
+    if (o.command == L"status") {
+        fs::path installed = install_dir / L"IDMan.exe";
+        std::wcout << L"idm_patcher " << kVersion << L"\n";
+        if (fs::exists(installed)) std::wcout << L"installed exe sha256: " << sha256_file(installed) << L"\n";
+        else std::wcout << L"installed exe: not found\n";
+        if (fs::exists(patched)) std::wcout << L"patched exe sha256  : " << sha256_file(patched) << L"\n";
+        else std::wcout << L"patched exe: not found\n";
+        std::wcout << L"backup state        : " << state_path.wstring()
+                   << (fs::exists(state_path) ? L"" : L" (not created yet)") << L"\n";
+        return 0;
+    }
+    throw AppError("unknown command; use --help");
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    std::ios::sync_with_stdio(false);
+    try {
+        Options o;
+        for (int i = 1; i < argc; ++i) {
+            std::wstring a = argv[i];
+            if (a == L"--help" || a == L"-h") { print_help(); return 0; }
+            if (a == L"--version") { std::wcout << L"idm_patcher " << kVersion << L"\n"; return 0; }
+            if (a.rfind(L"--", 0) == 0) {
+                if (i + 1 >= argc) throw AppError("option requires a value: " + to_narrow(a));
+                o.kv[a] = argv[++i];
+            } else if (o.command.empty()) {
+                o.command = a;
+            } else {
+                throw AppError("unexpected argument: " + to_narrow(a));
+            }
+        }
+        if (o.command.empty()) { print_help(); return 1; }
+        return run(o);
+    } catch (const AppError& e) {
+        std::cerr << "[!] " << e.what() << "\n";
+        return 1;
+    } catch (const std::exception& e) {
+        std::cerr << "[!] " << e.what() << "\n";
+        return 1;
+    }
+}

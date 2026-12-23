@@ -1,6 +1,6 @@
 ﻿# Research scripts
 
-These are the small, dependency-light helpers used while reverse-engineering the exact IDM 6.43.21.8 x86 build. They are not required to build or run the patch (use `dist/idm_patcher.py` for that), and are published for reproducibility under the MIT License.
+These are the small, dependency-light helpers used while reverse-engineering the exact IDM 6.43.21.8 x86 build. They are not required to build or run the patch (use the native `dist/idm_patcher.exe` for that; the original Python prototype is only in `legacy/python/`), and are published for reproducibility under the MIT License.
 
 | Script | Purpose |
 |---|---|
@@ -14,5 +14,5 @@ These are the small, dependency-light helpers used while reverse-engineering the
 
 Notes:
 - Some scripts are snapshots from the working lab and contain author-specific absolute paths such as `D:\workspace\BTX1\idm-reverse\...`. Adjust paths or pass arguments when reusing elsewhere.
-- Python packages `pefile`, `capstone`, `keystone-engine` were used only for analysis scripts, not by `dist/idm_patcher.py` (standard library only).
+- Python packages `pefile`, `capstone`, `keystone-engine` were used only for analysis scripts. The shipped `dist/idm_patcher.exe` is native C++ with no Python or third-party runtime dependency.
 - Runtime memory reading/debugging was performed on our own lab processes; no third-party machines or accounts are involved.
