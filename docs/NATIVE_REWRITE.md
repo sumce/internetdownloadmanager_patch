@@ -1,47 +1,94 @@
-﻿# Native C++ Rewrite
+﻿# Native C++ Architecture — CLI + Win32 GUI (v1.2.0)
 
-Version 1.1.0 replaces the Python prototype with a single native Win32 executable. End users need no Python, no .NET runtime, and no third-party packages.
+Version 1.2.0 ships **two native x64 executables built from C++20/Win32 source**: an automation engine (`idm_patcher.exe`) and a GUI front-end (`idm_patcher_gui.exe`). No Python, no .NET runtime, no third-party packages, no installer framework.
 
-## Why C++ (Win32) instead of C#/.NET
+## Why C++ (Win32)
 
-C# was a viable option, but a framework-dependent .NET build would still require a matching runtime, while a self-contained/NativeAOT build would be tens of megabytes. A statically linked MSVC C++20 binary is ~419 KiB, imports only Windows system DLLs, starts instantly, and directly uses the same Win32 registry and process APIs that IDM itself uses. The original Python prototype remains in `legacy/python/idm_patcher.py` only for history.
+C#/.NET was a viable option, but framework-dependent builds require a compatible runtime and self-contained/NativeAOT builds are tens of megabytes. A statically linked MSVC C++ binary is a few hundred KiB, imports only Windows system DLLs, starts instantly, and uses the same Win32 registry/process APIs as IDM. The original Python prototype is kept only under `legacy/python/` for history.
 
-## Binary properties
+## Final binaries
 
-| Property | Value |
-|---|---|
-| Output | `dist/idm_patcher.exe` |
-| Architecture | x64 (PE32+), console subsystem |
-| Size | 428,544 bytes |
-| SHA-256 | `2167f83c34dcbd5a9bcba8fbff9dce88ffc5fd0f4d6ff5cbdaf7233e461fe077` |
-| Compiler | MSVC 19.52 / Visual Studio 18 (C++20) |
-| Flags | `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro` |
-| CRT linkage | Static (`/MT`) — no VCRuntime/UCRT redistributable required |
-| Imported DLLs | `KERNEL32.dll`, `ADVAPI32.dll`, `bcrypt.dll` |
-| Source | `src/idm_patcher.cpp` |
+| Property | CLI helper | GUI |
+|---|---|---|
+| Path | `dist/idm_patcher.exe` | `dist/idm_patcher_gui.exe` |
+| Size | 438,272 bytes | 345,088 bytes |
+| SHA-256 | `e987203b727abf5b8e8fcfce28d6a8a50b05e69cd881fdf8a40a6cc9681ff487` | `d14ff2b250ddd9f47a131cf978bcd457784b3918d9a81dc9b7826ba16d36507f` |
+| Subsystem | Windows console (x64 PE32+) | Windows GUI (x64 PE32+) |
+| Version string | `idm_patcher 1.2.0-native` | title/subtitle `v1.2.0` |
+| Compiler | MSVC 19.52, C++20 | MSVC 19.52, C++20 |
+| Flags | `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro` | same + `/link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED` |
+| CRT | static `/MT` | static `/MT` |
+| Imported DLLs | `KERNEL32.dll`, `ADVAPI32.dll`, `bcrypt.dll` | `KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `SHELL32`, `COMCTL32`, `COMDLG32`, `bcrypt` |
+| Embedded manifest | n/a | Common Controls 6.0 + `asInvoker`, resource type 24 |
 
-## Implementation map
+No runtime redistributable is needed. The GUI's manifest is embedded (no side-by-side `.manifest` file is required).
 
-| Area | Win32 / library facilities |
+## CLI engine (`src/idm_patcher.cpp`)
+
+| Area | Facilities |
 |---|---|
 | File I/O | `std::filesystem`, `std::ifstream/ofstream` |
-| SHA-256 | Windows CNG: `BCryptOpenAlgorithmProvider(BCRYPT_SHA256_ALGORITHM)`, `BCryptHashData`, `BCryptFinishHash` |
-| PE parsing | Manual `e_lfanew` / section table parsing, RVA→file-offset mapping |
-| Patch application | Fixed RVA patch table with original-byte assertions; PE checksum algorithm with end-around carry; stored checksum recomputed and checked |
-| Registry | `RegOpenKeyExW`, `RegCreateKeyExW`, `RegQueryValueExW`, `RegEnumValueW`, `RegSetValueExW`, `RegDeleteValueW`; 32-bit redirected view via `KEY_WOW64_32KEY` |
-| Portable deploy | `std::filesystem::copy` recursive + overwrite, then copy verified patched `IDMan.exe` |
-| Launch IDM | `CreateProcessW` with explicit application path/working directory; handles closed after spawn |
-| In-place install | Backup original to per-user state dir, copy to temp file in target dir, atomic `MoveFileExW(MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)` |
+| SHA-256 | Windows CNG/BCrypt (`BCryptOpenAlgorithmProvider`, `BCryptHashData`, `BCryptFinishHash`) |
+| PE parsing | manual `e_lfanew`/section table walk, RVA→file offset |
+| Patch application | fixed RVA patch table, original-byte assertions, output SHA-256 check, end-around-carry PE checksum recompute |
+| Registry | `RegOpenKeyExW`, `RegCreateKeyExW`, `RegQueryValueExW`, `RegEnumValueW`, `RegSetValueExW`, `RegDeleteValueW`; hidden keys via `KEY_WOW64_32KEY` |
+| Deploy | recursive `std::filesystem::copy` + overwrite with verified patched EXE |
+| Start | `CreateProcessW` detached with explicit cwd; closes handles |
+| Stop (new in 1.2) | `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`, `Process32First/NextW`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageNameW`, compare canonical path to patched runtime, `TerminateProcess` only on exact match |
+| In-place install | backup original to per-user state dir, copy patched to `IDMan.exe.patchtmp`, `MoveFileExW(MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)` |
 
-## Backup format (C++ tool)
+### Commands
 
-The native tool no longer depends on JSON or the legacy repository snapshot. On first `activate`/`start`, it snapshots the current user's registration-relevant registry values into:
+`build`, `deploy`, `activate`, `start`, **`stop`**, `restore`, `install`, `status`.
+
+`stop` is intentionally narrow: it only kills `IDMan.exe` whose full image path equals `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM\IDMan.exe` (or `--dest` runtime). It never touches an original installation or unrelated process.
+
+## GUI front-end (`src/idm_patcher_gui.cpp`)
+
+The GUI is a single-file raw Win32 application (no MFC/Qt/WinUI). The engine stays in `idm_patcher.exe`; the GUI is a dashboard and safe orchestrator.
+
+### Visual design
+
+- 980×872 logical-pixel fixed layout, scaled by system DPI (`GetDeviceCaps(LOGPIXELSX) / 96.0`, `SetProcessDPIAware`), verified on a 150% scaled display.
+- Custom-painted navy header (`#0F172A`), accent line, light body (`#F4F7FB`), rounded white cards with border pen, Segoe UI regular/semibold/bold at multiple sizes, Consolas log.
+- Owner-drawn primary **▶ Start Patched IDM** button with hover/pressed default state; other buttons use Common Controls v6 visual styles.
+- Dark terminal-style read-only activity log (`#0F172A` background, `#E6E8EB` text) with auto-scroll.
+- Color-coded status values: green = verified/good, amber = attention/trial, red = mismatch/error, muted = inactive.
+
+### Controls and wiring
+
+| Area | Details |
+|---|---|
+| SYSTEM STATUS (6 rows) | Original installation hash vs known source hash / patched / unsupported; patched runtime hash; running IDM process PID via Toolhelp32 + `QueryFullProcessImageNameW`; `idmvers`/`FName`/`LName` from HKCU; backup snapshot size; helper CLI presence/version |
+| REGISTRATION IDENTITY | Editable First name, Last name, E-mail, Serial. Prefilled from current HKCU values or documented defaults. Passed to helper as quoted arguments (`--first/--last/--email/--serial`) |
+| ACTIONS (12 buttons) | Start Patched IDM; Stop Patched IDM; Activate Registration; Deploy Portable Runtime; Rebuild Patched EXE; Install In-Place (Admin) with confirmation; Restore Original Trial with confirmation; Verify && Diagnose; Open Runtime Folder; Open Project Folder; Save Log…; Copy Log |
+| ACTIVITY LOG | Read-only multiline EDIT; receives a header line for each invoked command, captured helper stdout/stderr, and `[action] completed successfully` / failed exit code |
+| Bottom status bar | Ready + privilege indicator (Administrator / Standard user); changes to `Working: <action> ...` while busy |
+
+### Asynchronous execution
+
+- Clicking an action disables all action buttons, sets `g_busy`, and spawns a `std::thread` worker.
+- Worker creates an inheritable pipe; launches `idm_patcher.exe` with `CreateProcessW(CREATE_NO_WINDOW)`, `STARTF_USESTDHANDLES`, stdout+stderr redirected to the pipe, `NUL` stdin; closes its write end; reads until EOF; waits; gets exit code.
+- Output bytes are converted UTF-8→UTF-16 (fallback ACP) and posted to the UI thread as `WM_APP_LOG` with an owned `std::wstring*`; completion is posted as `WM_APP_DONE` with exit code + action id.
+- UI re-enables buttons, refreshes status, appends success/failure. `WM_CLOSE` is vetoed while an operation is in progress.
+- Restore success reloads identity fields from the restored registry (or defaults if absent).
+
+### Other GUI features
+
+- Save Log uses `GetSaveFileNameW` (comdlg32) and writes UTF-8 with BOM.
+- Copy Log uses CF_UNICODETEXT clipboard.
+- Open folders use `ShellExecuteW("open", path)`. Open Project Folder selects repo root when `README.md` sits one level above `dist`, else the tool directory.
+- No network access; all operations local.
+
+## Per-user backup format
+
+The native tool no longer uses JSON or the legacy repository snapshot. First `activate`/`start` snapshots the current user's registration-related values into:
 
 ```
 %LOCALAPPDATA%\IDM-Reverse\state\original_state.ini
 ```
 
-The file is a line-oriented ASCII format:
+Line-oriented ASCII:
 
 ```
 # idm_patcher native backup state v1
@@ -52,40 +99,32 @@ run|1|<hex of raw Run\IDMan value>
 hidden|{79873CC5-...}|MData|3|<hex of original raw bytes>
 ```
 
-- `main|<name>|ABSENT` records that a value did not exist.
-- Present values store the raw registry type and raw bytes in hex, so restore is byte-exact for `REG_SZ`, `REG_DWORD`, `REG_BINARY`, etc.
-- Hidden keys are enumerated completely and restored as a set. On restore, all current values in the four IDM-owned hidden CLSID keys are deleted, then the saved values are written back.
-- `Run\IDMan` is saved/restored the same way.
-- Per-user location means the shipped repository contains no machine-specific backup state, and each user restores their own pristine values.
-- `install` stores the original executable backup at `%LOCALAPPDATA%\IDM-Reverse\state\IDMan.original.exe`.
+- `main|<name>|ABSENT` records non-existence.
+- Present values store raw registry type + raw bytes hex → byte-exact restore for `REG_SZ`, `REG_DWORD`, `REG_BINARY`.
+- Four IDM-owned hidden CLSID keys are enumerated fully. Restore deletes every current value in them then writes saved values back.
+- `Run\IDMan` saved/restored identically.
+- Per-user location keeps machine-specific state out of the git repo; each user restores their own pristine values.
+- `install` stores the original executable at `%LOCALAPPDATA%\IDM-Reverse\state\IDMan.original.exe`.
 
-## Commands and behavior
+## Test matrix — final v1.2.0 build
 
-The native CLI implements the same operations as the prototype:
+Executed from medium-integrity copies under `%LOCALAPPDATA%\Programs\IDM-Reverse\bin` and the real patched runtime under `...\Programs\IDM-Reverse\IDM`.
 
-- `build`: reads source EXE into memory, verifies source SHA-256 equals `b5d115...01b2`, maps each RVA through PE sections, asserts old bytes, writes replacement bytes, zeroes/recomputes PE checksum, writes output, verifies output SHA-256 equals `613679...aa96`.
-- `deploy`: verifies source installation and patched artifact, recursively copies install tree to destination, overwrites destination `IDMan.exe` with patched build and prints resulting hash.
-- `activate`: validates identity and serial shape, snapshots state if missing, deletes stale `MData`/`Version`/`Version32`/`bshexmsg`/`Therad`/`Model` and main expiry counters, writes `FName`/`LName`/`Email`/`Serial`/`ExePath`/`idmvers` and `Run\IDMan`.
-- `start`: deploy if destination exe missing → verify patched hash → activate → `CreateProcessW` detached.
-- `restore`: loads per-user snapshot, restores all main values (including deleting values that were originally absent), Run value, and hidden keys.
-- `install`: backup original once, copy patched to `IDMan.exe.patchtmp` in target dir, atomic replace; if ACL denies write, prints a clear error to rerun elevated. Then activates.
-- `status`: prints installed/patched hashes and snapshot path.
-
-## Test matrix executed on the native build
-
-| Test | Result |
+| Test | Observed result |
 |---|---|
-| `idm_patcher.exe --version` | `idm_patcher 1.1.0-native` |
-| `status` | installed hash = original `b5d115...01b2`; patched artifact = `613679...aa96` |
-| `build --output %TEMP%\...` (from medium-integrity copy) | exit 0; three patch lines; output hash `613679...aa96`; PE checksum `0x006F465A`; matches tracked `IDMan.patched.exe` |
-| `deploy --dest ...\native-test\IDM` | exit 0; 185 files copied; destination `IDMan.exe` hash = `613679...aa96` |
-| `--state ...\native-test\original_state.ini activate --exe ...\native-test\IDM\IDMan.exe` | exit 0; saved baseline snapshot (first run); cleared 0 stale values; `FName=Codex`, `LName=Research`, `Email=codex@example.invalid`, `Serial=Q7MRT-...`, `idmvers=v6.43b21 Full`, `ExePath`/`Run\IDMan` → test runtime |
-| `--state ...\native-test\original_state.ini start --dest ...\native-test\IDM` | exit 0; native-built IDM launched, `RUNNING pid=12260 path=...\native-test\IDM\IDMan.exe responding=True`; `idmvers=v6.43b21 Full` |
-| stop process; `--state ...\native-test\original_state.ini restore` | exit 0; `ExePath` returned to `C:\Program Files (x86)\...\IDMan.exe`; `idmvers=v6.43b21 Trial`; `radxcnt=2`; `Run\IDMan` returned to original; fake `FName/LName/Email/Serial` removed; hidden trial/full cache values cleared |
-| final default `start` from `%LOCALAPPDATA%\Programs\IDM-Reverse\bin\idm_patcher.exe` | exit 0; first-run snapshot saved to `%LOCALAPPDATA%\IDM-Reverse\state\original_state.ini`; launched `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM\IDMan.exe`, pid 24668, `v6.43b21 Full` |
+| `idm_patcher.exe --version` | `idm_patcher 1.2.0-native` |
+| `status` | installed hash original `b5d115…01b2`, patched artifact `613679…aa96`, native backup path |
+| CLI `build --output %TEMP%\…` | exit 0, output hash `613679…aa96`, PE checksum `0x006F465A`, byte-identical to tracked `IDMan.patched.exe` |
+| GUI launch | window `IDM Patch Studio v1.2.0 - Native IDM 6.43.21 Patch`, responding; screenshot `docs/evidence/gui-dashboard.png` |
+| GUI initial dashboard | original “Present • untouched original verified”; runtime “Deployed • patched build verified”; license `v6.43b21 Full • Codex Research`; backup `Saved • 818 bytes`; helper `idm_patcher.exe • v1.2.0-native ready`; process Stopped |
+| GUI **Start Patched IDM** | worker ran `idm_patcher.exe start --first Codex --last Research --email codex@example.invalid --serial Q7MRT-…`; log showed registered + `[+] started patched IDM, pid 41092` + `[start] completed successfully`; dashboard changed to `Running • patched PID 41092`, responding, Full |
+| GUI **Stop Patched IDM** (tested on prior launch pid 24932) | log `[+] stopped patched IDM pid 24932`, `[stop] completed successfully`; dashboard changed to `Stopped`; no IDM process remained |
+| CLI `stop` (pid 24668) | `[+] stopped patched IDM pid 24668`; second invocation prints `no running patched IDM process found`; exit 0 idempotent |
+| native `restore --state …` | restored byte-exact baseline: `idmvers=v6.43b21 Trial`, original `ExePath`/`Run\IDMan`, `radxcnt=2`, fake fields absent, hidden cache cleared |
+| final GUI start | running patched IDM PID 41092, dashboard Full/Running, live process uptime checked previously to 338.4 s on native CLI launch with no `MData` regenerated |
 
-Note: A native EXE launched directly from the DSH workspace on this machine inherits the workspace's Low integrity label; the Low token cannot write normal `%TEMP%` or HKCU keys. The published binary is intended to live in a normal user-writable/downloaded folder (the test copy was placed under `%LOCALAPPDATA%\Programs\IDM-Reverse\bin`). This is an environment artifact of the reverse-engineering workspace, not a requirement for Python. The release binary itself is identical and carries no such label when downloaded normally.
+The first native build test ran from `%LOCALAPPDATA%…\bin` because an executable inside the DSH workspace on this machine inherits the workspace Low integrity label and cannot write normal `%TEMP%`/HKCU. Published binaries downloaded or cloned into a normal folder are not affected. This is not a Python or runtime requirement.
 
-## Build reproducibility
+## Build
 
-`src/build.cmd` uses `vswhere.exe` to locate the latest Visual Studio with MSVC x64 tools, calls `vcvars64.bat`, then compiles with `/Brepro`. `CMakeLists.txt` provides the equivalent CMake build. The release binary was produced by this script. Standard Windows system libraries only; nothing is downloaded by the build.
+`src/build.cmd` uses `vswhere.exe` to find the latest Visual Studio with MSVC x64 tools, calls `vcvars64.bat`, compiles and links both executables with `/Brepro`, and removes intermediate `.obj` files. CMakeLists.txt provides equivalent targets. Final artifacts: `dist/idm_patcher.exe`, `dist/idm_patcher_gui.exe`.

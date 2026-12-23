@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include <bcrypt.h>
 
 #include <algorithm>
@@ -32,7 +33,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.1.0-native";
+constexpr const wchar_t* kVersion = L"1.2.0-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -711,6 +712,7 @@ void print_help() {
         << L"  activate   Snapshot registry (first run), clear stale license cache, write registration fields\n"
         << L"  start      Deploy if needed, activate, and launch the patched runtime (default workflow)\n"
         << L"  restore    Restore registry values saved in the per-user backup state\n"
+        << L"  stop       Stop patched IDM processes running from the portable runtime directory\n"
         << L"  install    Backup and replace the actual installed IDMan.exe in place (Administrator)\n"
         << L"  status     Show hashes and backup state path\n\n"
         << L"Common options:\n"
@@ -722,6 +724,49 @@ void print_help() {
         << L"  --source EXE            build: source binary; --output EXE: build destination\n"
         << L"  --target DIR            install: target install directory\n"
         << L"  --help                  Show this help; --version print version\n";
+}
+
+int stop_patched(const fs::path& dest) {
+    fs::path target = fs::absolute(dest / L"IDMan.exe");
+    int stopped = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        throw_win32("CreateToolhelp32Snapshot", GetLastError());
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    BOOL ok = Process32FirstW(snap, &pe);
+    while (ok) {
+        if (_wcsicmp(pe.szExeFile, L"IDMan.exe") == 0) {
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (hp) {
+                std::vector<wchar_t> path(32768);
+                DWORD n = static_cast<DWORD>(path.size());
+                if (QueryFullProcessImageNameW(hp, 0, path.data(), &n)) {
+                    fs::path running(path.data(), path.data() + n);
+                    std::error_code ec;
+                    fs::path canon_running = fs::weakly_canonical(running, ec);
+                    fs::path canon_target = fs::weakly_canonical(target, ec);
+                    if (_wcsicmp(canon_running.c_str(), canon_target.c_str()) == 0) {
+                        HANDLE ht = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                        if (ht) {
+                            if (TerminateProcess(ht, 0)) {
+                                WaitForSingleObject(ht, 3000);
+                                std::wcout << L"[+] stopped patched IDM pid " << pe.th32ProcessID << L"\n";
+                                ++stopped;
+                            }
+                            CloseHandle(ht);
+                        }
+                    }
+                }
+                CloseHandle(hp);
+            }
+        }
+        ok = Process32NextW(snap, &pe);
+    }
+    CloseHandle(snap);
+    if (!stopped)
+        std::wcout << L"[*] no running patched IDM process found at " << target.wstring() << L"\n";
+    return stopped;
 }
 
 int run(const Options& o) {
@@ -772,6 +817,10 @@ int run(const Options& o) {
     }
     if (o.command == L"restore") {
         restore_registry(state_path);
+        return 0;
+    }
+    if (o.command == L"stop") {
+        stop_patched(dest);
         return 0;
     }
     if (o.command == L"install") {
