@@ -1,0 +1,27 @@
+{
+  "source_sha256": "b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2",
+  "patched_sha256": "613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96",
+  "patches": [
+    {
+      "rva": "0x46edb4",
+      "file_offset": "0x46d3b4",
+      "old": "01000000",
+      "new": "00000000",
+      "note": "dword_86EDB4 initial (1=Trial/0=Full)"
+    },
+    {
+      "rva": "0x4ff47",
+      "file_offset": "0x4f347",
+      "old": "a1b4ed8600f7d81bc083e00f83c00f",
+      "new": "b8ffffff7f90909090909090909090",
+      "note": "sub_44FF00 dword_86EDB8 counter limit -> 0x7FFFFFFF"
+    },
+    {
+      "rva": "0x125170",
+      "file_offset": "0x124570",
+      "old": "558bec",
+      "new": "31c0c3",
+      "note": "sub_525170 online serial validation thread -> return 0"
+    }
+  ]
+}

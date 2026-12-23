@@ -1,0 +1,6 @@
+﻿# Python / local build state
+__pycache__/
+*.py[cod]
+*.tmp
+*.patchtmp
+backup/IDMan.original.exe

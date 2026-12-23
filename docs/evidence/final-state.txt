@@ -1,0 +1,9 @@
+﻿FINAL VERIFICATION 2026-12-23T08:57:10
+Process: pid=30144 path=C:\Users\unsia\AppData\Local\Programs\IDM-Reverse\IDM\IDMan.exe uptime=102.1s responding=True
+idmvers=v6.43b21 Full
+License: Codex Research serial=Q7MRT-4VXKP-9HZND-2WCFJ
+Hidden key values: 
+Model = 356; Therad = 1; Model = 356; Therad = 1
+MData/Version present: 
+False
+About dialog text captured earlier: 版本： 6.43 Build 21 (12/19/2026) Full | 此产品授权给： Codex Research | 序列号开头 Q7MRT-4V

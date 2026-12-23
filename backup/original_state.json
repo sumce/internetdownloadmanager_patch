@@ -1,0 +1,35 @@
+{
+  "timestamp": "original baseline (reconstructed from registry_before.reg + baseline observation)",
+  "main": {
+    "FName": null,
+    "LName": null,
+    "Email": null,
+    "Serial": null,
+    "ExePath": {
+      "t": 1,
+      "v": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe"
+    },
+    "idmvers": {
+      "t": 1,
+      "v": "v6.43b21 Trial"
+    },
+    "radxcnt": {
+      "t": 4,
+      "v": 2
+    },
+    "nExpDt": null,
+    "nLst": null,
+    "bshexmsg": null,
+    "CheckUpdtVM": null
+  },
+  "run_idman": {
+    "t": 1,
+    "v": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe /onboot"
+  },
+  "hidden": {
+    "{79873CC5-3951-43ED-BDF9-D8759474B6FD}": {},
+    "{07999AC3-058B-40BF-984F-69EB1E554CA7}": {},
+    "{E6871B76-C3C8-44DD-B947-ABFFE144860D}": {},
+    "{84797876-C678-1780-A556-0CD06786780F}": {}
+  }
+}

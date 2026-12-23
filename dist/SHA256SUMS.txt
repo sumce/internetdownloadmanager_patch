@@ -1,0 +1,2 @@
+613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96  IDMan.patched.exe
+c9e1719d15526e7a93b3e5bafd237deff7f644f17042d4ff93e36a8b96ca4af8  IDM-6.43.21-patched-portable.zip

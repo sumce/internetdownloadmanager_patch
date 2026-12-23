@@ -1,0 +1,7 @@
+@echo off
+setlocal
+set "PY=C:\Program Files\Python314\python.exe"
+if not exist "%PY%" set "PY=python"
+"%PY%" "%~dp0dist\idm_patcher.py" restore
+pause
+@endlocal
