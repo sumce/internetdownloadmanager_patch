@@ -232,3 +232,12 @@ Final v1.4.0 tools:
 | `IDMan.patched.exe` | 7,244,656 | `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5` |
 
 See `docs/REVERSE_ENGINEERING.md` §11 and `docs/VERIFICATION.md` §11.
+
+
+## v1.4.1 — separate warning helper neutralized
+
+The delayed English counterfeit-warning popup is emitted by Tonec's separate `IDMGrHlp.exe`, not by the startup loader inside `IDMan.exe`. v1.4.1 adds `src/idm_helper_stub.cpp`, compiled with `/SUBSYSTEM:WINDOWS /MT /O2 /Brepro` to the 99,840-byte windowless no-op `dist/IDMGrHlp.stub.exe` (SHA-256 `79a3ab4d…f6df`). `build.cmd` and CMake build it as a fourth deliverable.
+
+`deploy_runtime()` copies the stub over `dest\IDMGrHlp.exe`; `start` checks both runtime `IDMan.exe` against kPatchedSha and runtime helper against the bundled stub, refreshing automatically when either is stale. Guard process enumeration was generalized to `list_named_processes(name)`; the guard loop now also scans `IDMGrHlp.exe` and terminates any helper whose canonical path is not the runtime's stub path. In-place `install` replaces and backs up both `IDMan.exe` (`IDMan.original.exe`) and `IDMGrHlp.exe` (`IDMGrHlp.original.exe`).
+
+Final v1.4.1 tools: CLI516,096 hash `9040e7d6…b772`; GUI374,784 hash `58fe8594…74e1`; guard516,096 hash `2e887812…42f8`; helper stub99,840 hash `79a3ab4d…f6df`. `IDMan.patched.exe` remains four-patch `8d59018d…82e5`. Repacked portable ZIP12,194,687 hash `600d11e4…27b3`, 185 entries with both runtime replacements verified.

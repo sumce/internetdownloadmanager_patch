@@ -30,3 +30,12 @@ if(MSVC)
 endif()
 target_link_libraries(idm_guard PRIVATE advapi32 bcrypt)
 set_target_properties(idm_guard PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")
+
+# Benign replacement for the separate Tonec warning helper copied into the portable runtime.
+add_executable(IDMGrHlp.stub WIN32 src/idm_helper_stub.cpp)
+target_compile_features(IDMGrHlp.stub PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(IDMGrHlp.stub PRIVATE /O2 /MT /EHsc /utf-8)
+  target_link_options(IDMGrHlp.stub PRIVATE /Brepro /SUBSYSTEM:WINDOWS)
+endif()
+set_target_properties(IDMGrHlp.stub PROPERTIES OUTPUT_NAME "IDMGrHlp.stub" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")

@@ -30,10 +30,16 @@ cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro ^
   /Fe:"%ROOT%\dist\idm_guard.exe" advapi32.lib bcrypt.lib ^
   /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup
 if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro ^
+  "%ROOT%\src\idm_helper_stub.cpp" /Fo:"%ROOT%\build\idm_helper_stub.obj" ^
+  /Fe:"%ROOT%\dist\IDMGrHlp.stub.exe" /link /SUBSYSTEM:WINDOWS
+if errorlevel 1 exit /b 1
 del /q "%ROOT%\build\idm_patcher.obj" >nul 2>nul
 del /q "%ROOT%\build\idm_patcher_gui.obj" >nul 2>nul
 del /q "%ROOT%\build\idm_guard.obj" >nul 2>nul
+del /q "%ROOT%\build\idm_helper_stub.obj" >nul 2>nul
 echo Built: %ROOT%\dist\idm_patcher.exe
 echo Built: %ROOT%\dist\idm_patcher_gui.exe
 echo Built: %ROOT%\dist\idm_guard.exe
+echo Built: %ROOT%\dist\IDMGrHlp.stub.exe
 @endlocal

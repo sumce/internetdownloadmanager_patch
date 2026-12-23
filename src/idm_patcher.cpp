@@ -36,7 +36,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.4.0-native";
+constexpr const wchar_t* kVersion = L"1.4.1-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -871,8 +871,15 @@ void deploy_runtime(const fs::path& source_install, const fs::path& dest,
     if (ec) throw AppError("copy install tree failed: " + ec.message());
     fs::copy_file(patched, dest / L"IDMan.exe", fs::copy_options::overwrite_existing, ec);
     if (ec) throw AppError("copy patched exe failed: " + ec.message());
+    fs::path helper_stub = exe_dir() / L"IDMGrHlp.stub.exe";
+    if (!fs::exists(helper_stub))
+        throw AppError("missing IDMGrHlp.stub.exe next to idm_patcher.exe");
+    fs::copy_file(helper_stub, dest / L"IDMGrHlp.exe", fs::copy_options::overwrite_existing, ec);
+    if (ec) throw AppError("copy helper stub failed: " + ec.message());
     std::wcout << L"[+] portable patched runtime ready: " << (dest / L"IDMan.exe").wstring()
                << L"\n    sha256 " << sha256_file(dest / L"IDMan.exe") << L"\n";
+    std::wcout << L"[+] IDMGrHlp.exe replaced with benign stub "
+               << sha256_file(dest / L"IDMGrHlp.exe") << L"\n";
 }
 
 bool launch_process(const fs::path& exe, const fs::path& cwd, DWORD& pid) {
@@ -1034,7 +1041,7 @@ void scan_uninstall_root(std::vector<InstallCandidate>& out, HKEY root, REGSAM v
     RegCloseKey(uk);
 }
 
-std::vector<std::pair<DWORD, std::wstring>> list_idman_processes() {
+std::vector<std::pair<DWORD, std::wstring>> list_named_processes(const wchar_t* exe_name) {
     std::vector<std::pair<DWORD, std::wstring>> out;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return out;
@@ -1042,7 +1049,7 @@ std::vector<std::pair<DWORD, std::wstring>> list_idman_processes() {
     pe.dwSize = sizeof(pe);
     BOOL ok = Process32FirstW(snap, &pe);
     while (ok) {
-        if (_wcsicmp(pe.szExeFile, L"IDMan.exe") == 0) {
+        if (_wcsicmp(pe.szExeFile, exe_name) == 0) {
             HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
             if (hp) {
                 std::vector<wchar_t> path(32768);
@@ -1055,6 +1062,10 @@ std::vector<std::pair<DWORD, std::wstring>> list_idman_processes() {
     }
     CloseHandle(snap);
     return out;
+}
+
+std::vector<std::pair<DWORD, std::wstring>> list_idman_processes() {
+    return list_named_processes(L"IDMan.exe");
 }
 
 DetectedInstall detect_install(const fs::path& state_path) {
@@ -1253,6 +1264,28 @@ int guard_loop(const Options& o) {
             if (_wcsicmp(canon.c_str(), runtime.c_str()) == 0) runtime_alive = true;
             else if (_wcsicmp(canon.c_str(), stock.c_str()) == 0) intruders.push_back(pid);
         }
+        // IDM's separate helper can display counterfeit-serial warnings even
+        // when IDMan.exe itself is patched. The portable runtime uses our
+        // harmless stub; terminate any helper launched from an original tree.
+        std::error_code hec;
+        fs::path runtime_helper = fs::weakly_canonical(dest / L"IDMGrHlp.exe", hec);
+        if (hec) runtime_helper = dest / L"IDMGrHlp.exe";
+        for (const auto& [pid, path] : list_named_processes(L"IDMGrHlp.exe")) {
+            fs::path running(path);
+            fs::path canon = fs::weakly_canonical(running, hec);
+            if (hec) canon = running;
+            if (_wcsicmp(canon.c_str(), runtime_helper.c_str()) != 0) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                if (hp) {
+                    if (TerminateProcess(hp, 0)) {
+                        WaitForSingleObject(hp, 2000);
+                        guard_log(L"intercepted original IDM helper pid " +
+                                  std::to_wstring(pid));
+                    }
+                    CloseHandle(hp);
+                }
+            }
+        }
         if (!intruders.empty()) {
             for (DWORD pid : intruders) {
                 HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
@@ -1379,7 +1412,11 @@ int run(const Options& o) {
     }
     if (o.command == L"start") {
         fs::path exe = dest / L"IDMan.exe";
-        if (!fs::exists(exe) || sha256_file(exe) != kPatchedSha)
+        fs::path helper_stub = exe_dir() / L"IDMGrHlp.stub.exe";
+        fs::path runtime_helper = dest / L"IDMGrHlp.exe";
+        bool helper_ok = fs::exists(helper_stub) && fs::exists(runtime_helper) &&
+                         sha256_file(helper_stub) == sha256_file(runtime_helper);
+        if (!fs::exists(exe) || sha256_file(exe) != kPatchedSha || !helper_ok)
             deploy_runtime(install_dir, dest, patched);
         if (sha256_file(exe) != kPatchedSha)
             throw AppError("runtime exe is not the patched build; run deploy first");
@@ -1432,6 +1469,32 @@ int run(const Options& o) {
                                to_narrow(win32_error_text(err)));
             }
             std::wcout << L"[+] replaced " << target.wstring() << L"; original backup: " << backup.wstring() << L"\n";
+        }
+        fs::path helper_stub = exe_dir() / L"IDMGrHlp.stub.exe";
+        if (!fs::exists(helper_stub))
+            throw AppError("missing IDMGrHlp.stub.exe next to idm_patcher.exe");
+        fs::path installed_helper = target_dir / L"IDMGrHlp.exe";
+        bool helper_needs_patch = !fs::exists(installed_helper) ||
+                                  sha256_file(installed_helper) != sha256_file(helper_stub);
+        if (helper_needs_patch) {
+            fs::path helper_backup = state_path.parent_path() / L"IDMGrHlp.original.exe";
+            std::error_code ec;
+            if (fs::exists(installed_helper) && !fs::exists(helper_backup)) {
+                fs::copy_file(installed_helper, helper_backup, fs::copy_options::overwrite_existing, ec);
+                if (ec) throw AppError("cannot back up IDMGrHlp.exe: " + ec.message());
+            }
+            fs::path htmp = target_dir / L"IDMGrHlp.exe.patchtmp";
+            fs::copy_file(helper_stub, htmp, fs::copy_options::overwrite_existing, ec);
+            if (ec) throw AppError("cannot stage IDMGrHlp.exe replacement (run elevated as Administrator): " + ec.message());
+            if (!MoveFileExW(htmp.wstring().c_str(), installed_helper.wstring().c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                DWORD err = GetLastError();
+                DeleteFileW(htmp.wstring().c_str());
+                throw AppError("cannot replace installed IDMGrHlp.exe (run elevated as Administrator): " +
+                               to_narrow(win32_error_text(err)));
+            }
+            std::wcout << L"[+] installed benign IDMGrHlp.exe stub; original backup: "
+                       << helper_backup.wstring() << L"\n";
         }
         Identity id = default_identity();
         if (o.kv.count(L"--first")) id.first = opt(o, L"--first");
