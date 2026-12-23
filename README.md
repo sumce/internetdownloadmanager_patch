@@ -16,11 +16,13 @@ A reverse-engineered, source-available local patch for **Internet Download Manag
 | [`dist/idm_patcher.py`](dist/idm_patcher.py) | Complete Windows CLI: `build`, `deploy`, `activate`, `start`, `restore`, `install`, `status`. Standard-library Python only. |
 | [`dist/IDMan.patched.exe`](dist/IDMan.patched.exe) | Patched `IDMan.exe` with all three byte patches applied and PE checksum recomputed. |
 | [`dist/IDM-6.43.21-patched-portable.zip`](dist/IDM-6.43.21-patched-portable.zip) | Ready-to-run portable runtime (full IDM directory, `IDM/IDMan.exe` already patched). |
+| [`dist/idman643build21.exe`](dist/idman643build21.exe) | **Unmodified official Tonec installer** for IDM 6.43 Build 21 (12,565,904 bytes; valid Tonec Authenticode signature). Provided so the exact target build can be reinstalled before patching. See [`docs/UPSTREAM_INSTALLER.md`](docs/UPSTREAM_INSTALLER.md). |
 | [`dist/patch-map.json`](dist/patch-map.json) | Machine-readable patch manifest (RVAs, file offsets, old/new bytes, hashes). |
 | [`Start-IDM-Patched.cmd`](Start-IDM-Patched.cmd) / [`Restore-IDM.cmd`](Restore-IDM.cmd) | Convenience wrappers for `start` and `restore`. |
 | [`backup/original_state.json`](backup/original_state.json) | Clean baseline registry snapshot used by `restore`. |
 | [`docs/REVERSE_ENGINEERING.md`](docs/REVERSE_ENGINEERING.md) | Technical write-up: globals, hidden registry keys, trial clock, online-validation chain, patch rationale. |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | What was measured before/after, including the failed registry-only attempt and soak results. |
+| [`docs/UPSTREAM_INSTALLER.md`](docs/UPSTREAM_INSTALLER.md) | Official installer source URL, size, SHA-256, Authenticode signer, version metadata, and licensing note. |
 | [`research/`](research/) | Supporting reverse-engineering scripts (ctypes WOW64 debugger, runtime memory reader, registry-view tools). |
 | [`LICENSE`](LICENSE) | MIT License, Copyright (c) 2026 sumce. |
 
@@ -28,7 +30,15 @@ Prebuilt binaries are also attached to [GitHub Releases v1.0.0](https://github.c
 
 ## Quick start
 
-Requirements: Windows 10/11 x64, the original IDM **6.43 build 21 / 6.43.21.8** installed in the default directory, and Python 3.8+ (tested with Python 3.14). Run from a normal, medium-integrity PowerShell or Command Prompt. The copy in a Low-integrity sandbox cannot open IDM's own HKCU key.
+Requirements: Windows 10/11 x64, the original IDM **6.43 build 21 / 6.43.21.x** installed in the default directory, and Python 3.8+ (tested with Python 3.14). Run from a normal, medium-integrity PowerShell or Command Prompt. The copy in a Low-integrity sandbox cannot open IDM's own HKCU key.
+
+If IDM is not installed yet, run the bundled unmodified vendor installer first:
+
+```powershell
+dist\idman643build21.exe
+```
+
+It is the official 30-day trial installer downloaded from `https://download.internetdownloadmanager.com/idman643build21.exe` (see [`docs/UPSTREAM_INSTALLER.md`](docs/UPSTREAM_INSTALLER.md) for hash/signature verification). Then run `python dist\idm_patcher.py start`. The installer itself is untouched and is not needed at runtime once `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM` has been deployed.
 
 ```powershell
 git clone https://github.com/sumce/internetdownloadmanager_patch.git
@@ -97,6 +107,7 @@ Checksums:
 | Original `IDMan.exe` (6.43.21.8) | `b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2` |
 | `IDMan.patched.exe` | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
 | `IDM-6.43.21-patched-portable.zip` | `c9e1719d15526e7a93b3e5bafd237deff7f644f17042d4ff93e36a8b96ca4af8` |
+| `idman643build21.exe` (official unmodified installer) | `8be8f81888e387ab4a801e9012339e1e254295fd6377197ce56afa1ef374131c` |
 
 PE checksum: original `0x006EA278` → patched `0x006F465A` (recomputed and verified). The Authenticode signature becomes invalid after modification; the patched copy still runs. Keep the untouched installed binary as backup.
 
@@ -135,11 +146,13 @@ python dist\idm_patcher.py status    Print hash status
 ├── dist/
 │   ├── IDMan.patched.exe
 │   ├── IDM-6.43.21-patched-portable.zip
+│   ├── idman643build21.exe      Unmodified official Tonec installer
 │   ├── idm_patcher.py
 │   ├── patch-map.json
 │   └── SHA256SUMS.txt
 ├── docs/
 │   ├── REVERSE_ENGINEERING.md
+│   ├── UPSTREAM_INSTALLER.md
 │   ├── VERIFICATION.md
 │   └── evidence/
 └── research/                    Optional analysis helpers (not required at runtime)
@@ -147,6 +160,6 @@ python dist\idm_patcher.py status    Print hash status
 
 ## License and third-party notice
 
-Project source code, documentation, and scripts are released under the [MIT License](LICENSE), Copyright (c) 2026 sumce. The `IDMan.patched.exe` and `IDM-6.43.21-patched-portable.zip` artifacts contain and/or derive from original Internet Download Manager files, which remain proprietary to Tonec FZE and are **not** licensed under MIT. They are published as reproducible research/patch artifacts for use with a lawfully obtained copy; remove them if you do not have the right to redistribute them. No warranty; use at your own risk.
+Project source code, documentation, and scripts are released under the [MIT License](LICENSE), Copyright (c) 2026 sumce. The `IDMan.patched.exe` and `IDM-6.43.21-patched-portable.zip` artifacts contain and/or derive from original Internet Download Manager files, and `idman643build21.exe` is the **unmodified official installer** from Tonec. Those binaries remain proprietary to Tonec FZE / Tonec Inc. and are **not** licensed under MIT. They are published as reproducible research/patch artifacts and an upstream installer mirror for use with a lawfully obtained copy; remove them if you do not have the right to redistribute them. No warranty; use at your own risk.
 
 
