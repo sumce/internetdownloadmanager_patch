@@ -241,3 +241,35 @@ The delayed English counterfeit-warning popup is emitted by Tonec's separate `ID
 `deploy_runtime()` copies the stub over `dest\IDMGrHlp.exe`; `start` checks both runtime `IDMan.exe` against kPatchedSha and runtime helper against the bundled stub, refreshing automatically when either is stale. Guard process enumeration was generalized to `list_named_processes(name)`; the guard loop now also scans `IDMGrHlp.exe` and terminates any helper whose canonical path is not the runtime's stub path. In-place `install` replaces and backs up both `IDMan.exe` (`IDMan.original.exe`) and `IDMGrHlp.exe` (`IDMGrHlp.original.exe`).
 
 Final v1.4.1 tools: CLI516,096 hash `9040e7d6…b772`; GUI374,784 hash `58fe8594…74e1`; guard516,096 hash `2e887812…42f8`; helper stub99,840 hash `79a3ab4d…f6df`. `IDMan.patched.exe` remains four-patch `8d59018d…82e5`. Repacked portable ZIP12,194,687 hash `600d11e4…27b3`, 185 entries with both runtime replacements verified.
+
+## v1.5.0 — durable Task Scheduler-owned guard
+
+The v1.4.1 helper stub and guard kill logic were correct, but the guard process was started directly by `ensure_guard` as a child of the caller. When `start` ran inside a transient tool shell, the guard was killed when that shell job was torn down; the log ended without a `guard stopped` record, registry `ExePath` reverted to Program Files, and the next normal launch reached the stock binary and warning helper.
+
+`ensure_guard(state, dest, patched, autostart_runtime)` now:
+
+- resolves the current user SID through `OpenProcessToken`/`GetTokenInformation(TokenUser)`/`ConvertSidToStringSidW`;
+- writes a UTF-16LE task definition `%LOCALAPPDATA%\IDM-Reverse\state\guard_task.xml` and calls `schtasks.exe /Create /TN "\IDMPatchStudioGuard" /XML … /F` hidden;
+- task principal: current user SID, `InteractiveToken`, `LeastPrivilege`; logon trigger for that SID; `IgnoreNew`, unlimited `ExecutionTimeLimit=PT0S`, no battery stops, on-demand start, `RestartOnFailure` every minute up to 255 times; action `idm_guard.exe` with `guard --state … --dest … --patched … --autostart 1` and working directory = tool dir;
+- starts the task with `schtasks.exe /Run /TN "\IDMPatchStudioGuard"`, waits up to 10 s for named mutex `Local\IDMPatchStudioGuardMutex_v1`, then up to 12 s for a runtime `IDMan.exe` process. Task-launched guard parent is `svchost.exe` (Task Scheduler service), not the CLI;
+- if replacing an old guard, sets `Local\IDMPatchStudioGuardStop_v1` and waits up to 6 s for its mutex to disappear before registering/running the new task;
+- retains `HKCU\…\Run\IDMGuard` as a logon fallback, now pointing at guard with `--autostart 1`;
+- falls back to a direct `CreateProcess` only if task registration or start fails, with explicit warning output;
+- `restore` signals stop, deletes the Run value and schedules `schtasks /Delete /TN "\IDMPatchStudioGuard" /F`. `stop` kills only patched runtime processes.
+
+The guard loop accepts `--autostart 1`: after logging `guard started`, it checks whether the canonical runtime process is already alive; if not, it calls `launch_process(runtime, dest, pid)` and logs `autostart: launched patched runtime pid N` (or already-running/failure). Recovery inside the loop calls `activate(..., arm_guard=false)` to avoid replacing its own task. `start` calls `activate(..., arm_guard=true, autostart_runtime=true)` and no longer launches IDM directly. CLI/GUI version is now `1.5.0-native` / `v1.5.0`. `IDMan.patched.exe` and stub are unchanged from v1.4.1; the portable runtime ZIP also remains bit-identical because it contains only the runtime payload.
+
+An HKCU `Image File Execution Options\IDMGrHlp.exe\Debugger` experiment was evaluated during diagnosis and discarded: with the guard stopped, a debugger set to `notepad.exe` was not launched on this Windows build, so per-user IFEO cannot be relied on here. The experiment key was removed; no such code ships.
+
+Final v1.5.0 tool binaries:
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 537,088 | `4692a5f3951b8b18acdeb0868d2c1b41bed022c958c02967121f860090f6419d` |
+| `idm_patcher_gui.exe` | 374,784 | `ddb7af09f34a241338fdc7dc048ef5f3d2b5c0a81b13e3fb5d93541232183200` |
+| `idm_guard.exe` | 537,088 | `4235a0511ec64c5f93261be915bd04ac89d0c2c7673c3606a00051c20f126d04` |
+| `IDMGrHlp.stub.exe` | 99,840 | `79a3ab4dee0bbe428d37cb0bcec68021fb9d98fecd98078676170d35c94ef6df` |
+| `IDMan.patched.exe` | 7,244,656 | `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5` |
+| `IDM-6.43.21-patched-portable.zip` | 12,194,687 | `600d11e43f4320a0071cc0bb742b00e641b4e4ff7e680ca49dea6fd7282127b3` |
+
+`dist/SHA256SUMS.txt` updated; its own SHA-256 is `512f65a322f7f90400a3b861ad2edc6e14916917cc8da8adb92a07081ce075e9`.

@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <bcrypt.h>
+#include <sddl.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -36,7 +37,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.4.1-native";
+constexpr const wchar_t* kVersion = L"1.5.0-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -49,10 +50,15 @@ constexpr const wchar_t* kRunKey =
 constexpr const wchar_t* kGuardRunValue = L"IDMGuard";
 constexpr const wchar_t* kGuardMutex = L"Local\\IDMPatchStudioGuardMutex_v1";
 constexpr const wchar_t* kGuardStopEvent = L"Local\\IDMPatchStudioGuardStop_v1";
+constexpr const wchar_t* kGuardTaskName = L"IDMPatchStudioGuard";
 
 fs::path exe_dir();
-void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched);
+bool launch_process(const fs::path& exe, const fs::path& cwd, DWORD& pid);
+std::vector<std::pair<DWORD, std::wstring>> list_idman_processes();
+void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched,
+                  bool autostart_runtime);
 void signal_guard_stop();
+bool delete_guard_task();
 
 const wchar_t* const kHiddenGuids[] = {
     L"{79873CC5-3951-43ED-BDF9-D8759474B6FD}",
@@ -550,52 +556,279 @@ void signal_guard_stop() {
         RegDeleteValueW(run, kGuardRunValue);
         RegCloseKey(run);
     }
+    delete_guard_task();
 }
 
 std::wstring quote_proc_arg(const std::wstring& s) {
     return L"\"" + s + L"\"";
 }
 
+std::wstring xml_escape(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 16);
+    for (wchar_t c : s) {
+        switch (c) {
+            case L'&': out += L"&amp;"; break;
+            case L'<': out += L"&lt;"; break;
+            case L'>': out += L"&gt;"; break;
+            case L'"': out += L"&quot;"; break;
+            case L'\'': out += L"&apos;"; break;
+            default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+DWORD run_tool_wait(const std::wstring& app, std::wstring cmd, DWORD timeout_ms) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    if (!CreateProcessW(app.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi))
+        return static_cast<DWORD>(-1);
+    DWORD rc = static_cast<DWORD>(-1);
+    DWORD waited = WaitForSingleObject(pi.hProcess, timeout_ms);
+    if (waited == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 0xFFFFFFFFu);
+        WaitForSingleObject(pi.hProcess, 2000);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &rc);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return rc;
+}
+
+fs::path system32_exe(const wchar_t* name) {
+    wchar_t dir[MAX_PATH]{};
+    UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return fs::path(name);
+    return fs::path(std::wstring(dir, n)) / name;
+}
+
+std::wstring current_user_sid_string() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return {};
+    DWORD len = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &len);
+    std::vector<BYTE> buf(len);
+    std::wstring result;
+    if (len && GetTokenInformation(tok, TokenUser, buf.data(), len, &len)) {
+        TOKEN_USER* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+        LPWSTR sid = nullptr;
+        if (ConvertSidToStringSidW(tu->User.Sid, &sid)) {
+            result = sid;
+            LocalFree(sid);
+        }
+    }
+    CloseHandle(tok);
+    return result;
+}
+
+bool register_guard_task(const fs::path& guard_exe, const std::wstring& args,
+                         const fs::path& state_dir, std::wstring& detail) {
+    std::wstring sid = current_user_sid_string();
+    if (sid.empty()) {
+        detail = L"cannot resolve current user SID";
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(state_dir, ec);
+    fs::path xml_path = state_dir / L"guard_task.xml";
+    std::wstring xml;
+    xml.reserve(4096);
+    xml += L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n";
+    xml += L"<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n";
+    xml += L"  <RegistrationInfo><Description>IDM Patch Studio per-user launch guard (optional repair component)</Description></RegistrationInfo>\r\n";
+    xml += L"  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + xml_escape(sid) +
+           L"</UserId></LogonTrigger></Triggers>\r\n";
+    xml += L"  <Principals><Principal id=\"Author\"><UserId>" + xml_escape(sid) +
+           L"</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n";
+    xml += L"  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>";
+    xml += L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>";
+    xml += L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>";
+    xml += L"<AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>";
+    xml += L"<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>";
+    xml += L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><AllowStartOnDemand>true</AllowStartOnDemand>";
+    xml += L"<Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle>";
+    xml += L"<WakeToRun>false</WakeToRun><RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>";
+    xml += L"<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>";
+    xml += L"</Settings>\r\n";
+    xml += L"  <Actions Context=\"Author\"><Exec><Command>" + xml_escape(guard_exe.wstring()) +
+           L"</Command><Arguments>" + xml_escape(args) + L"</Arguments><WorkingDirectory>" +
+           xml_escape(guard_exe.parent_path().wstring()) + L"</WorkingDirectory></Exec></Actions>\r\n";
+    xml += L"</Task>\r\n";
+    {
+        std::ofstream f(xml_path.wstring(), std::ios::binary | std::ios::trunc);
+        if (!f) {
+            detail = L"cannot write task XML";
+            return false;
+        }
+        const unsigned char bom[2] = {0xFF, 0xFE};
+        f.write(reinterpret_cast<const char*>(bom), 2);
+        f.write(reinterpret_cast<const char*>(xml.data()),
+                static_cast<std::streamsize>(xml.size() * sizeof(wchar_t)));
+        if (!f) {
+            detail = L"cannot write task XML";
+            return false;
+        }
+    }
+    std::wstring cmd = L"schtasks.exe /Create /TN \"" + std::wstring(kGuardTaskName) +
+                       L"\" /XML \"" + xml_path.wstring() + L"\" /F";
+    DWORD rc = run_tool_wait(system32_exe(L"schtasks.exe").wstring(), cmd, 20000);
+    fs::remove(xml_path, ec);
+    if (rc != 0) {
+        detail = L"schtasks /Create exit " + std::to_wstring(rc);
+        return false;
+    }
+    return true;
+}
+
+bool run_guard_task() {
+    std::wstring cmd = L"schtasks.exe /Run /TN \"" + std::wstring(kGuardTaskName) + L"\"";
+    DWORD rc = run_tool_wait(system32_exe(L"schtasks.exe").wstring(), cmd, 10000);
+    return rc == 0;
+}
+
+bool delete_guard_task() {
+    std::wstring cmd = L"schtasks.exe /Delete /TN \"" + std::wstring(kGuardTaskName) + L"\" /F";
+    DWORD rc = run_tool_wait(system32_exe(L"schtasks.exe").wstring(), cmd, 10000);
+    return rc == 0;
+}
+
+bool wait_guard_mutex(bool want_present, DWORD timeout_ms) {
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, kGuardMutex);
+        bool present = h != nullptr;
+        if (h) CloseHandle(h);
+        if (present == want_present) return true;
+        if (GetTickCount64() - start >= timeout_ms) return false;
+        Sleep(50);
+    }
+}
+
+DWORD find_runtime_pid(const fs::path& runtime) {
+    std::error_code ec;
+    fs::path want = fs::weakly_canonical(runtime, ec);
+    if (ec) want = runtime;
+    for (const auto& [pid, path] : list_idman_processes()) {
+        fs::path have = fs::weakly_canonical(fs::path(path), ec);
+        if (ec) have = fs::path(path);
+        if (_wcsicmp(have.c_str(), want.c_str()) == 0) return pid;
+    }
+    return 0;
+}
+
 // Install a per-user, silent companion that turns any later launch of the
-// untouched installed EXE into the patched runtime. Without it, a desktop or
-// browser launch after the portable copy exits can reach Tonec's stock binary
-// with our registry identity still present, which leads to server rejection.
-void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched) {
+// untouched installed EXE into the patched runtime. It is registered as a
+// per-user logon task and started through Task Scheduler, so it is not tied to
+// the lifetime or job object of the shell that happened to run `start`.
+void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched,
+                  bool autostart_runtime) {
     fs::path guard_exe = exe_dir() / L"idm_guard.exe";
     if (!fs::exists(guard_exe)) return;
-    HANDLE existing = OpenMutexW(SYNCHRONIZE, FALSE, kGuardMutex);
-    if (existing) {
-        CloseHandle(existing);
-        return;
-    }
-    std::wstring cmd = quote_proc_arg(guard_exe.wstring()) + L" guard --state " +
-                       quote_proc_arg(state_path.wstring()) + L" --dest " +
-                       quote_proc_arg(dest.wstring()) + L" --patched " +
-                       quote_proc_arg(patched.wstring());
+    std::wstring guard_args = L"guard --state " + quote_proc_arg(state_path.wstring()) +
+                              L" --dest " + quote_proc_arg(dest.wstring()) + L" --patched " +
+                              quote_proc_arg(patched.wstring());
+    std::wstring task_args = guard_args + L" --autostart 1";
+    std::wstring run_command = quote_proc_arg(guard_exe.wstring()) + L" " + task_args;
     HKEY run = nullptr;
     LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
                              &run, nullptr);
     if (r == ERROR_SUCCESS) {
-        DWORD cb = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+        DWORD cb = static_cast<DWORD>((run_command.size() + 1) * sizeof(wchar_t));
         RegSetValueExW(run, kGuardRunValue, 0, REG_SZ,
-                       reinterpret_cast<const BYTE*>(cmd.c_str()), cb);
+                       reinterpret_cast<const BYTE*>(run_command.c_str()), cb);
         RegCloseKey(run);
     }
-    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
-    cmdbuf.push_back(L'\0');
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessW(guard_exe.wstring().c_str(), cmdbuf.data(), nullptr, nullptr, FALSE,
-                             CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
-                             guard_exe.parent_path().wstring().c_str(), &si, &pi);
-    if (ok) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        std::wcout << L"[+] background guard armed: " << guard_exe.wstring() << L"\n";
+
+    HANDLE existing = OpenMutexW(SYNCHRONIZE, FALSE, kGuardMutex);
+    bool have_existing = existing != nullptr;
+    if (existing) CloseHandle(existing);
+
+    std::wstring detail;
+    bool task_ok = register_guard_task(guard_exe, task_args, state_path.parent_path(), detail);
+    if (!task_ok) {
+        std::wcout << L"[!] scheduled guard task unavailable: " << detail
+                   << L"; using direct guard launch\n";
+    }
+
+    if (!autostart_runtime) {
+        if (have_existing) return;
+        std::wstring cmd = quote_proc_arg(guard_exe.wstring()) + L" " + guard_args;
+        std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+        cmdbuf.push_back(L'\0');
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        BOOL ok = CreateProcessW(guard_exe.wstring().c_str(), cmdbuf.data(), nullptr, nullptr,
+                                 FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
+                                 guard_exe.parent_path().wstring().c_str(), &si, &pi);
+        if (ok) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            std::wcout << L"[+] background guard armed: " << guard_exe.wstring() << L"\n";
+        }
+        return;
+    }
+
+    if (have_existing) {
+        HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, kGuardStopEvent);
+        if (ev) {
+            SetEvent(ev);
+            CloseHandle(ev);
+        }
+        if (!wait_guard_mutex(false, 6000))
+            std::wcout << L"[!] existing guard did not exit in time; requesting a fresh task instance\n";
+    }
+
+    bool started = false;
+    if (task_ok) {
+        if (run_guard_task()) {
+            started = wait_guard_mutex(true, 10000);
+        }
+        if (!started) std::wcout << L"[!] Task Scheduler did not start the guard; trying direct launch\n";
+    }
+    if (!started) {
+        std::wstring fallback_cmd = quote_proc_arg(guard_exe.wstring()) + L" " + task_args;
+        std::vector<wchar_t> cmdbuf(fallback_cmd.begin(), fallback_cmd.end());
+        cmdbuf.push_back(L'\0');
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(guard_exe.wstring().c_str(), cmdbuf.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
+                           guard_exe.parent_path().wstring().c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            started = wait_guard_mutex(true, 4000);
+        }
+    }
+    if (started) {
+        std::wcout << L"[+] background guard armed as per-user scheduled task (detached from this shell)\n";
     } else {
-        std::wcout << L"[!] could not start background guard (error " << GetLastError()
-                   << L"); startup entry will retry it at next sign-in\n";
+        std::wcout << L"[!] could not confirm background guard startup; startup task will retry at next sign-in\n";
+    }
+
+    DWORD pid = 0;
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 12000) {
+        pid = find_runtime_pid(dest / L"IDMan.exe");
+        if (pid) break;
+        Sleep(100);
+    }
+    if (pid) {
+        std::wcout << L"[+] started patched IDM, pid " << pid << L"\n";
+        return;
+    }
+    if (launch_process(dest / L"IDMan.exe", dest, pid)) {
+        std::wcout << L"[+] started patched IDM directly, pid " << pid << L"\n";
+    } else {
+        std::wcout << L"[!] guard started but patched IDM did not launch (error " << GetLastError()
+                   << ")\n";
     }
 }
 
@@ -691,7 +924,7 @@ void validate_identity(const Identity& id) {
 }
 
 void activate(const fs::path& state_path, const fs::path& target_exe, const Identity& id,
-              bool arm_guard = true) {
+              bool arm_guard = true, bool autostart_runtime = false) {
     validate_identity(id);
     load_or_snapshot(state_path);
     int removed = clean_cache();
@@ -726,7 +959,7 @@ void activate(const fs::path& state_path, const fs::path& target_exe, const Iden
     std::wcout << L"[+] registered: " << id.first << L" " << id.last << L" <" << id.email
                << L">  S/N " << id.serial << L"\n";
     if (arm_guard) ensure_guard(state_path, target_exe.parent_path(),
-                                exe_dir() / L"IDMan.patched.exe");
+                                exe_dir() / L"IDMan.patched.exe", autostart_runtime);
 }
 
 void restore_registry(const fs::path& state_path) {
@@ -1253,6 +1486,31 @@ int guard_loop(const Options& o) {
     guard_log(L"guard started pid=" + std::to_wstring(GetCurrentProcessId()) +
               L"; protecting " + stock.wstring() + L" -> " + runtime.wstring());
 
+    if (opt(o, L"--autostart") == L"1") {
+        DWORD running_pid = 0;
+        for (const auto& [pid, path] : list_idman_processes()) {
+            std::error_code pec;
+            fs::path canon = fs::weakly_canonical(fs::path(path), pec);
+            if (pec) canon = fs::path(path);
+            if (_wcsicmp(canon.c_str(), runtime.c_str()) == 0) {
+                running_pid = pid;
+                break;
+            }
+        }
+        if (running_pid) {
+            guard_log(L"autostart: patched runtime already running pid " +
+                      std::to_wstring(running_pid));
+        } else {
+            DWORD new_pid = 0;
+            if (launch_process(runtime, dest, new_pid)) {
+                guard_log(L"autostart: launched patched runtime pid " + std::to_wstring(new_pid));
+            } else {
+                guard_log(L"autostart: failed to launch patched runtime, Win32 error " +
+                          std::to_wstring(GetLastError()));
+            }
+        }
+    }
+
     for (;;) {
         if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) break;
         bool runtime_alive = false;
@@ -1312,7 +1570,7 @@ int guard_loop(const Options& o) {
                 id.serial = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"Serial", 0);
                 if (id.first.empty() || id.last.empty() || id.email.empty() || id.serial.size() != 23)
                     id = default_identity();
-                activate(state_path, runtime, id);
+                activate(state_path, runtime, id, false);
                 if (runtime_alive) {
                     guard_log(L"runtime already running; refreshed registry after interception");
                 } else {
@@ -1425,11 +1683,7 @@ int run(const Options& o) {
         if (o.kv.count(L"--last")) id.last = opt(o, L"--last");
         if (o.kv.count(L"--email")) id.email = opt(o, L"--email");
         if (o.kv.count(L"--serial")) id.serial = opt(o, L"--serial");
-        activate(state_path, exe, id);
-        DWORD pid = 0;
-        if (!launch_process(exe, dest, pid))
-            throw_win32("CreateProcessW(IDMan.exe)", GetLastError());
-        std::wcout << L"[+] started patched IDM, pid " << pid << L"\n";
+        activate(state_path, exe, id, true, true);
         return 0;
     }
     if (o.command == L"guard") {
