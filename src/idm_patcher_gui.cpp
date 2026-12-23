@@ -45,7 +45,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const wchar_t* kAppTitle = L"IDM Patch Studio";
-constexpr const wchar_t* kVersion = L"1.3.0";
+constexpr const wchar_t* kVersion = L"1.3.1";
 constexpr const wchar_t* kSourceSha = L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha = L"613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96";
 constexpr const wchar_t* kMainKey = L"Software\\DownloadManager";
@@ -123,9 +123,9 @@ const wchar_t* UiText(int id) {
     switch (id) {
         case ID_TITLE: return L"IDM Patch Studio";
         case ID_SUBTITLE:
-            return TR(L"Native C++20 registration bypass  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.0",
-                      L"原生 C++20 注册绕过  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.0",
-                      L"原生 C++20 註冊繞過  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.0");
+            return TR(L"Native C++20 registration bypass  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1",
+                      L"原生 C++20 注册绕过  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1",
+                      L"原生 C++20 註冊繞過  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1");
         case ID_LANG_LABEL: return TR(L"Language", L"语言", L"語言");
         case ID_SEC_STATUS: return TR(L"SYSTEM STATUS", L"系统状态", L"系統狀態");
         case ID_SEC_IDENTITY: return TR(L"REGISTRATION IDENTITY", L"注册身份", L"註冊資訊");
@@ -517,7 +517,7 @@ void refresh_status() {
         set_value(ID_VAL_SNAPSHOT, fmt(TR(L"Saved \u2022 %llu bytes", L"已保存 \u2022 %llu 字节", L"已儲存 \u2022 %llu 位元組"), static_cast<unsigned long long>(sz)), kGoodColor);
     } else set_value(ID_VAL_SNAPSHOT, TR(L"Not created yet (made on first activate)", L"尚未创建（首次激活时生成）", L"尚未建立（首次啟用時產生）"), kMutedColor);
     // Helper
-    if (file_exists(g_cli)) set_value(ID_VAL_HELPER, TR(L"idm_patcher.exe \u2022 v1.3.0-native ready", L"idm_patcher.exe \u2022 v1.3.0-native 就绪", L"idm_patcher.exe \u2022 v1.3.0-native 就緒"), kGoodColor);
+    if (file_exists(g_cli)) set_value(ID_VAL_HELPER, TR(L"idm_patcher.exe \u2022 v1.3.1-native + guard ready", L"idm_patcher.exe \u2022 v1.3.1-native + 启动守护就绪", L"idm_patcher.exe \u2022 v1.3.1-native + 啟動守護就緒"), kGoodColor);
     else set_value(ID_VAL_HELPER, TR(L"Helper CLI not found next to GUI", L"GUI 同目录下未找到辅助程序", L"GUI 同目錄下未找到輔助程式"), kBadColor);
     std::wstring bottom = is_admin()
         ? TR(L"Ready \u2022 Administrator \u2022 All processing stays local", L"就绪 \u2022 管理员权限 \u2022 所有处理均在本地完成", L"就緒 \u2022 管理員權限 \u2022 所有處理均在本機完成")
@@ -584,9 +584,9 @@ void reset_intro_log() {
     append_log(TR(L"Quick start: press  \u25B6 Start Patched IDM.  It deploys the portable runtime if needed, saves a registry snapshot, activates the test identity and launches the patched copy.\r\n",
                   L"快速开始：点击「\u25B6 启动补丁版 IDM」。程序会按需部署便携运行目录、保存注册表快照、写入测试身份并启动补丁版。\r\n",
                   L"快速開始：點擊「\u25B6 啟動補丁版 IDM」。程式會視需要部署可攜式執行目錄、儲存登錄表快照、寫入測試身分並啟動補丁版。\r\n"));
-    append_log(TR(L"Use  Stop Patched IDM  before  Restore Original Trial.  In-place installation needs an Administrator process.\r\n",
-                  L"恢复原版前请先点击「停止补丁版 IDM」。就地安装需要以管理员身份运行本程序。\r\n",
-                  L"還原原版前請先點擊「停止補丁版 IDM」。就地安裝需要以管理員身分執行本程式。\r\n"));
+    append_log(TR(L"A silent guard redirects later shortcut/browser launches to the patched copy. Stop before Restore; in-place install needs Administrator.\r\n",
+                  L"静默守护会自动把之后的快捷方式/浏览器启动重定向到补丁版。恢复原版前请先停止；就地安装需要管理员权限。\r\n",
+                  L"靜默守護會自動把之後的捷徑／瀏覽器啟動重導向到補丁版。還原原版前請先停止；就地安裝需要管理員權限。\r\n"));
 }
 
 void run_cli_async(const std::wstring& args, int action, const std::wstring& label) {

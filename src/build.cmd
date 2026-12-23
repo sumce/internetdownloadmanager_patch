@@ -25,8 +25,15 @@ cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro ^
   /Fe:"%ROOT%\dist\idm_patcher_gui.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED ^
   user32.lib gdi32.lib advapi32.lib shell32.lib comctl32.lib comdlg32.lib bcrypt.lib
 if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro ^
+  "%ROOT%\src\idm_patcher.cpp" /Fo:"%ROOT%\build\idm_guard.obj" ^
+  /Fe:"%ROOT%\dist\idm_guard.exe" advapi32.lib bcrypt.lib ^
+  /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup
+if errorlevel 1 exit /b 1
 del /q "%ROOT%\build\idm_patcher.obj" >nul 2>nul
 del /q "%ROOT%\build\idm_patcher_gui.obj" >nul 2>nul
+del /q "%ROOT%\build\idm_guard.obj" >nul 2>nul
 echo Built: %ROOT%\dist\idm_patcher.exe
 echo Built: %ROOT%\dist\idm_patcher_gui.exe
+echo Built: %ROOT%\dist\idm_guard.exe
 @endlocal

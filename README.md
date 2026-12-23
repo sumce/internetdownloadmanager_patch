@@ -1,4 +1,4 @@
-﻿# IDM Patch Studio v1.3.0 — Compact Multilingual Native GUI + CLI
+# IDM Patch Studio v1.3.1 — Compact Multilingual Native GUI + CLI + Launch Guard
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)
@@ -8,7 +8,7 @@
 ![Languages: EN 简体 繁體](https://img.shields.io/badge/languages-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blueviolet.svg)
 ![Tested build: 6.43.21.8](https://img.shields.io/badge/IDM-6.43.21.8-green.svg)
 
-A reverse-engineered local registration-bypass patch for **Internet Download Manager 6.43 Build 21 (file version 6.43.21.8, 12/19/2026)**, with a compact **native Win32 GUI**, a **multilingual interface**, accurate **installed-location detection**, and a scriptable **native CLI**. No Python. No .NET runtime. No third-party packages.
+A reverse-engineered local registration-bypass patch for **Internet Download Manager 6.43 Build 21 (file version 6.43.21.8, 12/19/2026)**, with a compact **native Win32 GUI**, a **multilingual interface**, accurate **installed-location detection**, a **scriptable native CLI**, and a **silent per-user launch guard**. No Python. No .NET runtime. No third-party packages.
 
 ![IDM Patch Studio English dashboard](docs/evidence/gui-dashboard-en.png)
 
@@ -16,7 +16,38 @@ Localized screenshots: [简体中文](docs/evidence/gui-dashboard-zh-CN.png) · 
 
 > **Scope:** binary-patch registration bypass for research and interoperability. It is **not** a keygen and does not forge a server-signed license. Verified only against the exact x86 build above; other builds are rejected by SHA-256. Internet Download Manager is proprietary software by Tonec FZE; this project is not affiliated with or endorsed by Tonec.
 
-## What's new in v1.3.0
+## v1.3.1 hotfix — fake-serial warning after using the normal IDM icon or browser
+
+### What actually happened
+
+The warning shown in the user screenshot (“一个假冒的序列号被用来注册 Internet Download Manager…”) was produced by the **untouched installed Tonec binary**, not by the patched portable runtime. The timeline on this machine was:
+
+| Time (2026-12-23) | Evidence |
+|---|---|
+| 09:37:39 and 09:45:42 | Two patched portable instances (PIDs 41092 and 35776) were started. |
+| 10:43:34 and 10:43:36 | Both portable processes ended. Windows Error Reporting recorded `IDMan.exe` faults in `CRYPT32.dll_unloaded` during termination. (A similar historical WER entry exists for the stock binary as well.) |
+| 10:49:54 | Edge initiated a download through IDM (`HKCU\Software\DownloadManager\2` has `cFromDll=msedge.exe`). With no patched runtime alive, the normal installed binary under `Program Files (x86)` handled it, rewrote `ExePath` to that path, and treated the injected registry identity as registered. |
+| 10:50:57 | The stock binary received the delayed server rejection and wrote a 256-byte `MData` rejection blob (`5e918f…`) into the hidden Full tracker. That is the fake-serial dialog in the screenshot. |
+
+In addition, the v1.3.0 release CLI failed when starting again here with `open hidden key for write failed: 拒绝访问。(5)` while reopening the hidden cache key with broad `KEY_ALL_ACCESS` rights. Clicking **Start** could therefore not repair the state automatically. Rebuilding the current source with least-privilege access resolved the reproducible failure; the exact fault inside the older binary was not isolated further.
+
+### Fixes in v1.3.1
+
+1. **Silent launch guard (`idm_guard.exe`, new).** `activate`/`start` now launches a windowless native companion and registers it per-user as `HKCU\…\Run\IDMGuard`. It watches for the untouched installed `IDMan.exe` (including a custom-location original). If a later desktop shortcut, Start menu icon, startup or browser integration launches the stock copy, the guard terminates it within a fraction of a second — far inside the ~60 s adjudication grace period — clears any rejection cache, repairs `ExePath`/`Run\IDMan`, and launches the verified patched runtime instead.
+2. **Stop vs. restore semantics.** **Stop Patched IDM** stops only the runtime; the silent guard stays armed and redirects the next ordinary IDM launch back to the patched copy. **Restore Original Trial** signals the guard to exit, removes `Run\IDMGuard`, and restores the original registry/startup values. **Install In-Place (Admin)** stops/disables the guard because the installed binary itself is then patched.
+3. **Least-privilege registry access.** Hidden-cache writes now request only `KEY_READ | KEY_SET_VALUE | KEY_WOW64_32KEY` instead of `KEY_ALL_ACCESS`, which is sufficient to clear/set/delete the values the tool owns. The rebuilt CLI v1.3.1 started successfully from the release binaries; the old v1.3.0 executable continued to fail even after the key was independently confirmed writable through `reg.exe`, a Python ctypes probe and a fresh native probe.
+4. **Guard diagnostics.** `%LOCALAPPDATA%\IDM-Reverse\state\guard.log` records start, interception, registry refresh, replacement launch, restore stop, or an explanatory “inactive” reason. The GUI intro log and helper status also mention the guard, and all three language screenshots were refreshed.
+
+### Verified interception on this machine
+
+- **Patched IDM stopped first:** launched `C:\Program Files (x86)\Internet Download Manager\IDMan.exe` directly. Within 224 ms the stock PID 11772 existed; the guard log recorded `intercepted stock IDM launch, terminated pid 11772` and `launched patched runtime pid 19892`. Only the patched runtime remained; `ExePath` was the runtime path; no `MData` existed.
+- **Patched IDM already running:** launched the stock EXE again. Polling at 119 ms saw patched PID 19892 plus transient stock PID 41132; by 236 ms only patched PID 19892 remained. Log: `runtime already running; refreshed registry after interception`. No extra runtime was spawned.
+- **Stop then Restore:** `restore` restored `v6.43b21 Trial`, removed the injected identity and `IDMGuard` startup value, restored the original `/onboot` entry, and logged `guard stopped`; both `IDMan.exe` and `idm_guard.exe` exited.
+- **Fresh v1.3.1 GUI Start:** the multilingual GUI launched the rebuilt engine, which logged `[+] background guard armed` and launched the patched runtime. GUI status: `运行中 • 补丁版 PID 39436`, `v6.43b21 Full • Codex Research`, install source original verified.
+
+**Recommended for least friction:** use the GUI's **Install In-Place (Admin)** once if you want every possible launch source patched without a background process. In standard-user/portable mode, keep all three EXEs together and leave the guard running; use **Restore Original Trial** when you want to return to the fully original state. The guard is a per-user HKCU startup entry, not a service or driver.
+
+## Features introduced in v1.3.0
 
 ### 1. Multilingual UI (English / 简体中文 / 繁體中文)
 
@@ -56,24 +87,26 @@ Every candidate must exist and hash to either the untouched original (`b5d115…
 
 Requirements: Windows 10/11 x64 and IDM 6.43 Build 21 installed (default or custom location).
 
-1. Download/clone the repo or the Release v1.3.0 assets; keep `dist\idm_patcher_gui.exe` and `dist\idm_patcher.exe` together.
+1. Download/clone the repo or the Release v1.3.1 assets; keep `dist\idm_patcher_gui.exe`, `dist\idm_patcher.exe` **and** `dist\idm_guard.exe` together.
 2. If IDM is not installed, run `dist\idman643build21.exe` (unmodified official trial installer). Skip if already installed.
 3. Double-click `IDMPatchStudio.cmd` or run `dist\idm_patcher_gui.exe`.
 4. Check **Install source**: it should show your actual path + `original verified` (or `already patched`). Theme/language can be changed at top right at any time.
 5. Optionally edit First name / Last name / E-mail / Serial. Default: `Codex Research <codex@example.invalid>`, serial `Q7MRT-4VXKP-9HZND-2WCFJ`.
-6. Press **▶ Start Patched IDM**. The GUI invokes the native engine to deploy the private portable runtime if needed, snapshot original registry values on first run, clear stale trial caches, write the registration fields, and launch patched IDM. Status changes to `Running • patched PID xxxx` and `v6.43b21 Full`.
+6. Press **▶ Start Patched IDM**. The GUI invokes the native engine to deploy the private portable runtime if needed, snapshot original registry values on first run, clear stale trial caches, write the registration fields, arm the silent launch guard, and launch patched IDM. Status changes to `Running • patched PID xxxx` and `v6.43b21 Full`. The log shows `[+] background guard armed`.
+
+After that, you may use the normal desktop/browser workflow. If the portable patched IDM is not running and something opens the untouched installed `IDMan.exe`, the guard replaces it with the patched runtime. Keep the three tool executables at a stable path: the guard's HKCU startup entry points at that `idm_guard.exe`. To return to original behavior, press **Stop Patched IDM**, then **Restore Original Trial**; do not disable only the guard while leaving the patched registry identity active.
 
 Localized button names:
 
 | English | 简体中文 | 繁體中文 | Action |
 |---|---|---|---|
 | ▶ Start Patched IDM | ▶ 启动补丁版 IDM | ▶ 啟動補丁版 IDM | Full one-click workflow |
-| Stop Patched IDM | 停止补丁版 IDM | 停止補丁版 IDM | Kill only patched runtime processes |
+| Stop Patched IDM | 停止补丁版 IDM | 停止補丁版 IDM | Kill only patched runtime processes; guard remains armed |
 | Activate Registration | 写入注册状态 | 寫入註冊狀態 | Write identity/clear cache without launching |
 | Deploy Portable Runtime | 部署便携运行目录 | 部署可攜式執行目錄 | Copy install dir (185 files) + patched EXE to private runtime |
 | Rebuild Patched EXE | 重新生成补丁 EXE | 重新產生補丁 EXE | Deterministic rebuild from verified original |
 | Install In-Place (Admin) | 就地安装（管理员） | 就地安裝（管理員） | Confirm → backup original → atomic replace real installed EXE |
-| Restore Original Trial | 恢复原版试用 | 還原原版試用 | Confirm → restore per-user registry snapshot |
+| Restore Original Trial | 恢复原版试用 | 還原原版試用 | Confirm → stop guard → restore per-user registry/startup snapshot |
 | Verify && Diagnose | 验证与诊断 | 驗證與診斷 | Run native `status` |
 | Locate IDM... | 定位 IDM... | 定位 IDM... | Manually select installed `IDMan.exe`; validated + persisted |
 | Open Runtime Folder | 打开运行目录 | 開啟執行目錄 | Open portable runtime in Explorer |
@@ -85,7 +118,7 @@ Status rows: **Install source**, **Patched runtime**, **IDM process**, **License
 
 ### Restore
 
-Click **Stop Patched IDM**, then **Restore Original Trial** and confirm. Fake `FName/LName/Email/Serial` are removed; `idmvers`, `ExePath`, `radxcnt`, `Run\IDMan` are restored from `%LOCALAPPDATA%\IDM-Reverse\state\original_state.ini`; all four hidden cache keys are restored byte-exact. Original installed binary is untouched unless `Install In-Place` was used; that command saves `%LOCALAPPDATA%\IDM-Reverse\state\IDMan.original.exe`.
+Click **Stop Patched IDM**, then **Restore Original Trial** and confirm. The CLI signals `idm_guard.exe` to exit and deletes `HKCU\…\Run\IDMGuard`. Fake `FName/LName/Email/Serial` are removed; `idmvers`, `ExePath`, `radxcnt`, `Run\IDMan` are restored from `%LOCALAPPDATA%\IDM-Reverse\state\original_state.ini`; all four hidden cache keys are restored byte-exact. Original installed binary is untouched unless `Install In-Place` was used; that command saves `%LOCALAPPDATA%\IDM-Reverse\state\IDMan.original.exe` and disables the now-unnecessary guard.
 
 ## CLI (automation)
 
@@ -96,6 +129,7 @@ dist\idm_patcher.exe status
 dist\idm_patcher.exe start
 dist\idm_patcher.exe start --first Ada --last Lovelace --email ada@example.invalid --serial Q7MRT-4VXKP-9HZND-2WCFJ
 dist\idm_patcher.exe stop
+dist\idm_patcher.exe guard
 dist\idm_patcher.exe activate
 dist\idm_patcher.exe deploy
 dist\idm_patcher.exe build
@@ -106,22 +140,22 @@ dist\idm_patcher.exe install
 - `detect` prints path, executable, build classification, SHA-256 and evidence. `--quiet 1` prints only the directory (used by the GUI).
 - `--source-install DIR` explicitly overrides detection for `detect/status/start/deploy/build`; `--target DIR` overrides `install` destination.
 - Other global options: `--state PATH`, `--patched EXE`, `--dest DIR`, `--help`, `--version`.
+- `guard` runs the same silent launch watcher explicitly; normally `activate`/`start` launches `idm_guard.exe` automatically, so manual use is only for diagnostics. `%LOCALAPPDATA%\IDM-Reverse\state\guard.log` contains timestamped decisions.
 
-Native versions: `idm_patcher 1.3.0-native` and GUI `v1.3.0`.
+Native versions: CLI `1.3.1-native`, GUI `v1.3.1`, guard `idm_guard.exe` from the same engine.
 
 ## Binaries (no Python / .NET)
 
-| Property | CLI engine | GUI |
-|---|---|---|
-| File | `dist/idm_patcher.exe` | `dist/idm_patcher_gui.exe` |
-| Size | **468,480 bytes** | **374,784 bytes** |
-| SHA-256 | `6228580073044ef35fd18370dbd25ac77920ae22857b82a9d752ac67204bd64a` | `96166f7f8306d1d73e5e83fa0afbc12b81c1c47676424c1c622b348837ee028e` |
-| Architecture | x64 PE32+ console | x64 PE32+ GUI |
-| Runtime deps | None; static MSVC CRT | None; static MSVC CRT |
-| DLL imports | `KERNEL32`, `ADVAPI32`, `bcrypt` | `KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `SHELL32`, `COMCTL32`, `COMDLG32`, `bcrypt` |
-| Manifest | — | embedded Common Controls 6.0 + `asInvoker` |
+| Property | CLI engine | GUI | Silent guard |
+|---|---|---|---|
+| File | `dist/idm_patcher.exe` | `dist/idm_patcher_gui.exe` | `dist/idm_guard.exe` |
+| Size | **503,296 bytes** | **374,784 bytes** | **503,296 bytes** |
+| SHA-256 | `310361885807222e05b1b7c376e2501949c0fb1e15faf3b57f84e2e13f1c36c0` | `a089702616917317f75e6d9db0ca849ec3eca19b2063eddc9072dc7627cf8c10` | `5a3207523071d1df751fd82677ccb1cf9d2beaca514900dc34a5ad1d9d57eba1` |
+| Architecture | x64 PE32+ console | x64 PE32+ GUI | x64 PE32+ windowless companion |
+| Runtime deps | None; static MSVC CRT | None; static MSVC CRT | None; static MSVC CRT |
+| DLL imports | Windows system DLLs only (`KERNEL32`, `ADVAPI32`, `bcrypt`) | `KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `SHELL32`, `COMCTL32`, `COMDLG32`, `bcrypt` | `KERNEL32`, `ADVAPI32`, `bcrypt` |
 
-Both built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro`. No third-party runtime or downloaded dependency.
+All built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro`. The guard is the CLI source compiled as `/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup`, so it creates no console window. No third-party runtime or downloaded dependency.
 
 ## Contents
 
@@ -129,8 +163,9 @@ Both built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8
 |---|---|
 | [`dist/idm_patcher_gui.exe`](dist/idm_patcher_gui.exe) | Compact multilingual GUI |
 | [`dist/idm_patcher.exe`](dist/idm_patcher.exe) | Native engine/CLI with `detect`, `stop`, etc. |
+| [`dist/idm_guard.exe`](dist/idm_guard.exe) | Silent per-user launch guard: redirects untouched-install launches to the patched runtime |
 | [`src/idm_patcher.cpp`](src/idm_patcher.cpp), [`src/idm_patcher_gui.cpp`](src/idm_patcher_gui.cpp) | Complete C++20 sources |
-| [`src/build.cmd`](src/build.cmd), [`CMakeLists.txt`](CMakeLists.txt) | Build both executables |
+| [`src/build.cmd`](src/build.cmd), [`CMakeLists.txt`](CMakeLists.txt) | Build all three executables |
 | [`dist/IDMan.patched.exe`](dist/IDMan.patched.exe) | Patched target binary, PE checksum fixed |
 | [`dist/IDM-6.43.21-patched-portable.zip`](dist/IDM-6.43.21-patched-portable.zip) | Ready-to-run portable patched runtime (185 files) |
 | [`dist/idman643build21.exe`](dist/idman643build21.exe) | Unmodified official Tonec installer for matched build |
@@ -140,7 +175,7 @@ Both built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Baseline/control/soak/CLI/GUI/multilingual/custom-location tests |
 | [`docs/UPSTREAM_INSTALLER.md`](docs/UPSTREAM_INSTALLER.md) | Installer signature/hash/provenance |
 
-Prebuilt assets: [GitHub Releases v1.3.0](https://github.com/sumce/internetdownloadmanager_patch/releases/tag/v1.3.0). Assets: GUI, CLI, standalone patched EXE, portable ZIP, official installer, SHA256SUMS.
+Prebuilt assets: [GitHub Releases v1.3.1](https://github.com/sumce/internetdownloadmanager_patch/releases/tag/v1.3.1). Assets: GUI, CLI, silent guard, standalone patched EXE, portable ZIP, official installer, SHA256SUMS.
 
 ## Why registry-only activation fails (reverse-engineering summary)
 
@@ -167,22 +202,33 @@ Each build asserts original bytes, verifies final SHA-256 and recomputes PE chec
 | Artifact | SHA-256 |
 |---|---|
 | Original `IDMan.exe` 6.43.21.8 | `b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2` |
-| `idm_patcher.exe` v1.3.0 | `6228580073044ef35fd18370dbd25ac77920ae22857b82a9d752ac67204bd64a` |
-| `idm_patcher_gui.exe` v1.3.0 | `96166f7f8306d1d73e5e83fa0afbc12b81c1c47676424c1c622b348837ee028e` |
+| `idm_patcher.exe` v1.3.1 | `310361885807222e05b1b7c376e2501949c0fb1e15faf3b57f84e2e13f1c36c0` |
+| `idm_patcher_gui.exe` v1.3.1 | `a089702616917317f75e6d9db0ca849ec3eca19b2063eddc9072dc7627cf8c10` |
+| `idm_guard.exe` v1.3.1 | `5a3207523071d1df751fd82677ccb1cf9d2beaca514900dc34a5ad1d9d57eba1` |
 | `IDMan.patched.exe` | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
 | `IDM-6.43.21-patched-portable.zip` | `c9e1719d15526e7a93b3e5bafd237deff7f644f17042d4ff93e36a8b96ca4af8` |
 | `idman643build21.exe` | `8be8f81888e387ab4a801e9012339e1e254295fd6377197ce56afa1ef374131c` |
 
 Patched PE checksum `0x006F465A` verified. Patched Authenticode signature invalid after modification as expected; original installed binary/backup remains signed.
 
-## Verification highlights (v1.3.0)
+## Verification highlights
 
-- **Detection default:** `idm_patcher.exe detect` → `C:\Program Files (x86)\Internet Download Manager`, original hash `b5d115…01b2`, evidence “original ExePath saved in per-user backup snapshot”; Windows Uninstall fallback also points to same installed copy when no snapshot exists.
-- **Detection custom path:** cloned pristine install to `%LOCALAPPDATA%\Programs\IDM-Custom-Test\IDM`; test snapshot original ExePath = custom path; HKCU `ExePath` pointed to portable runtime, Windows Uninstall pointed to Program Files. `detect` selected the custom directory with original hash and backup-snapshot evidence; `detect --quiet 1` returned exact custom directory. Test artifacts removed afterward.
-- **Multilingual GUI:** fresh launch with no `gui.ini` auto-selected 简体中文 on Chinese Windows. Live switch to English, 繁體中文 and back to 简体中文 retranslated all headings, labels, buttons, statuses, log intro, title; fonts switched correctly; `gui.ini` saved `lang=ZH_CN`. Screenshots saved for all three languages.
-- **Compact layout:** at 150% DPI actual window bounds `1324×1022` vs previous `1474×1355`; all controls fit, no clipping/overlap in screenshots.
-- **GUI Start with v1.3 engine:** in 繁體中文, pressing 啟動補丁版 IDM logged `--source-install "C:\Program Files (x86)\Internet Download Manager"`, cleared 3 stale values, registered identity, launched patched IDM **PID 35776**, status `執行中 • 補丁版 PID 35776`, `v6.43b21 Full • Codex Research`; switching to 简体中文 showed `运行中 • 补丁版 PID 35776`, `原版校验通过`.
-- Earlier soak: native-launched patched IDM reached 338.4 s alive/responding, Full, no `MData/Version`, no active TCP before deliberate stop. Stop/restore/rebuild/deploy tests remain as documented in `docs/VERIFICATION.md`.
+### v1.3.1
+
+- **CLI rebuild/hash:** `idm_patcher.exe` 503,296 bytes hash `310361…36c0`, `idm_guard.exe` 503,296 bytes hash `5a3207…eba1`; both stable across repeated `/Brepro` builds. `--version` reports `idm_patcher 1.3.1-native`.
+- **Registry recovery:** old released v1.3.0 CLI reproducibly failed with `open hidden key for write failed: 拒绝访问。(5)`. The rebuilt v1.3.1 CLI successfully cleared stale cache values, wrote registration, started IDM and armed the guard. Least-privilege access mask `KEY_READ | KEY_SET_VALUE | KEY_WOW64_32KEY` was validated independently via Python ctypes and a native C++ probe.
+- **Transient fault confirmed from prior run:** the untouched stock binary is still at `C:\Program Files (x86)\Internet Download Manager\IDMan.exe`, hash `b5d115…01b2`. Its hidden Full tracker contained the 256-byte rejection blob at start of this investigation; the patched runtime hash was still `613679…aa96`. After clearing and starting patched IDM, the tracker contained only `Model`/`Therad` and no `MData`; there was no active TCP connection. Live patched PID 39436 reached stable response and stayed Full.
+- **Guard cold-start takeover:** with patched IDM stopped, launched the stock installed path. At +224 ms stock PID 11772 existed; guard logged termination and launched patched PID 19892. Only patched runtime remained, `ExePath` repaired to runtime, no rejection data. (The ~0.9 s replacement latency is far below the ~60 s stock adjudication delay.)
+- **Guard hot interception:** patched PID 19892 running; stock PID 41132 appeared transiently at +119 ms and was gone by +236 ms. Guard log noted `runtime already running; refreshed registry after interception`; no duplicate runtime. Patched PID 19892 remained responsive.
+- **Restore:** after stop+restore, `guard.log` contained `guard stopped`, `idm_guard.exe` and `IDMan.exe` both exited, `Run\IDMGuard` disappeared, `Run\IDMan` returned to original stock `/onboot`, `FName/LName/Email/Serial` removed, `ExePath` original, `idmvers` `v6.43b21 Trial`, hidden tracker clean.
+- **GUI v1.3.1:** title `IDM Patch Studio v1.3.1 - 原生 IDM 补丁工具`, helper `v1.3.1-native + 启动守护就绪`; pressing **▶ 启动补丁版 IDM** logged `[+] background guard armed`, cleared cache 0, registered identity, launched patched PID 39436; UI showed `运行中 • 补丁版 PID 39436`, `v6.43b21 Full • Codex Research`, `原版校验通过`. Language switched live to English and Traditional and back; fresh 1324×1022 screenshots saved for all three languages.
+
+### v1.3.0 base features (retained)
+
+- **Detection default:** `detect` → `C:\Program Files (x86)\Internet Download Manager`, original hash `b5d115…01b2`, evidence “original ExePath saved in per-user backup snapshot”; Windows Uninstall fallback resolves the same directory without a snapshot.
+- **Detection custom path:** cloned pristine install to `%LOCALAPPDATA%\Programs\IDM-Custom-Test\IDM`; test snapshot original ExePath = custom path while HKCU `ExePath` and Windows Uninstall pointed elsewhere. `detect` selected the custom directory with original hash and backup-snapshot evidence; `detect --quiet 1` returned exact directory. Test artifacts removed afterward.
+- **Multilingual/compact GUI:** English, Simplified and Traditional Chinese live switching with fonts, all labels/status/log; logical client 880×650, actual 150% DPI 1324×1022 (~32% smaller window area than v1.2.0). Screenshots refreshed for v1.3.1.
+- Earlier soak: native-launched patched IDM reached 338.4 s alive/responding, Full, no `MData/Version`, no active TCP before deliberate stop. Full logs in `docs/VERIFICATION.md`.
 
 Not exhaustively tested: every registered-only feature (scheduler/site grabber/batch download) end-to-end; server-dependent services/update entitlements not emulated.
 
@@ -192,7 +238,7 @@ Not exhaustively tested: every registered-only feature (scheduler/site grabber/b
 src\build.cmd
 ```
 
-Uses `vswhere.exe` → `vcvars64.bat`, builds both `.cpp` files with MSVC C++20 `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro`; GUI links `/SUBSYSTEM:WINDOWS /MANIFEST:EMBED`. CMake 3.20+ equivalent in `CMakeLists.txt`. MSVC 14.52 / Visual Studio 18 workload used for release binaries. No network downloads during build.
+Uses `vswhere.exe` → `vcvars64.bat`, builds `idm_patcher.exe`, `idm_patcher_gui.exe` and `idm_guard.exe` with MSVC C++20 `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro`; GUI links `/SUBSYSTEM:WINDOWS /MANIFEST:EMBED`; guard compiles the CLI source with `/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup`. CMake 3.20+ equivalent in `CMakeLists.txt`. MSVC 14.52 / Visual Studio 18 workload used for release binaries. No network downloads during build.
 
 ## Layout
 
@@ -204,7 +250,7 @@ Uses `vswhere.exe` → `vcvars64.bat`, builds both `.cpp` files with MSVC C++20 
 ├── Start-IDM-Patched.cmd / Restore-IDM.cmd
 ├── CMakeLists.txt
 ├── src/idm_patcher.cpp, src/idm_patcher_gui.cpp, src/build.cmd
-├── dist/idm_patcher_gui.exe, idm_patcher.exe, IDMan.patched.exe,
+├── dist/idm_patcher_gui.exe, idm_patcher.exe, idm_guard.exe, IDMan.patched.exe,
 │      IDM-6.43.21-patched-portable.zip, idman643build21.exe,
 │      patch-map.json, SHA256SUMS.txt
 ├── docs/REVERSE_ENGINEERING.md, NATIVE_REWRITE.md, VERIFICATION.md,

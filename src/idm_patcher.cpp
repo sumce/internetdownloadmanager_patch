@@ -5,7 +5,7 @@
 //   cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE idm_patcher.cpp ^
 //      /Fe:idm_patcher.exe advapi32.lib bcrypt.lib
 //
-// Commands: build, deploy, activate, start, restore, install, status
+// Commands: build, deploy, activate, start, stop, restore, install, status, guard
 //
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -34,7 +35,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.3.0-native";
+constexpr const wchar_t* kVersion = L"1.3.1-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -44,6 +45,13 @@ constexpr const wchar_t* kDefaultInstall =
 constexpr const wchar_t* kMainKey = L"Software\\DownloadManager";
 constexpr const wchar_t* kRunKey =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr const wchar_t* kGuardRunValue = L"IDMGuard";
+constexpr const wchar_t* kGuardMutex = L"Local\\IDMPatchStudioGuardMutex_v1";
+constexpr const wchar_t* kGuardStopEvent = L"Local\\IDMPatchStudioGuardStop_v1";
+
+fs::path exe_dir();
+void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched);
+void signal_guard_stop();
 
 const wchar_t* const kHiddenGuids[] = {
     L"{79873CC5-3951-43ED-BDF9-D8759474B6FD}",
@@ -358,12 +366,15 @@ HKEY open_hidden_write(const wchar_t* guid, bool create = false) {
     HKEY k = nullptr;
     std::wstring sub = std::wstring(L"Software\\Classes\\CLSID\\") + guid;
     LONG r;
+    // IDM's hidden keys are ordinary per-user keys, but some builds/ACLs reject
+    // KEY_ALL_ACCESS even though value writes are allowed. Request only what
+    // this tool actually needs (query, enumerate and set/delete values).
+    const REGSAM access = KEY_READ | KEY_SET_VALUE | KEY_WOW64_32KEY;
     if (create)
         r = RegCreateKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, nullptr, 0,
-                            KEY_ALL_ACCESS | KEY_WOW64_32KEY, nullptr, &k, nullptr);
+                            access, nullptr, &k, nullptr);
     else
-        r = RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0,
-                          KEY_ALL_ACCESS | KEY_WOW64_32KEY, &k);
+        r = RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, access, &k);
     if (r == ERROR_FILE_NOT_FOUND) return nullptr;
     if (r != ERROR_SUCCESS) throw_win32("open hidden key for write", r);
     return k;
@@ -525,6 +536,66 @@ void set_sz(HKEY k, const wchar_t* name, const std::wstring& value) {
     if (r != ERROR_SUCCESS) throw_win32("RegSetValueExW(REG_SZ)", r);
 }
 
+void signal_guard_stop() {
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, kGuardStopEvent);
+    if (ev) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+    HKEY run = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &run) == ERROR_SUCCESS) {
+        RegDeleteValueW(run, kGuardRunValue);
+        RegCloseKey(run);
+    }
+}
+
+std::wstring quote_proc_arg(const std::wstring& s) {
+    return L"\"" + s + L"\"";
+}
+
+// Install a per-user, silent companion that turns any later launch of the
+// untouched installed EXE into the patched runtime. Without it, a desktop or
+// browser launch after the portable copy exits can reach Tonec's stock binary
+// with our registry identity still present, which leads to server rejection.
+void ensure_guard(const fs::path& state_path, const fs::path& dest, const fs::path& patched) {
+    fs::path guard_exe = exe_dir() / L"idm_guard.exe";
+    if (!fs::exists(guard_exe)) return;
+    HANDLE existing = OpenMutexW(SYNCHRONIZE, FALSE, kGuardMutex);
+    if (existing) {
+        CloseHandle(existing);
+        return;
+    }
+    std::wstring cmd = quote_proc_arg(guard_exe.wstring()) + L" guard --state " +
+                       quote_proc_arg(state_path.wstring()) + L" --dest " +
+                       quote_proc_arg(dest.wstring()) + L" --patched " +
+                       quote_proc_arg(patched.wstring());
+    HKEY run = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                             &run, nullptr);
+    if (r == ERROR_SUCCESS) {
+        DWORD cb = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+        RegSetValueExW(run, kGuardRunValue, 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(cmd.c_str()), cb);
+        RegCloseKey(run);
+    }
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(guard_exe.wstring().c_str(), cmdbuf.data(), nullptr, nullptr, FALSE,
+                             CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
+                             guard_exe.parent_path().wstring().c_str(), &si, &pi);
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        std::wcout << L"[+] background guard armed: " << guard_exe.wstring() << L"\n";
+    } else {
+        std::wcout << L"[!] could not start background guard (error " << GetLastError()
+                   << L"); startup entry will retry it at next sign-in\n";
+    }
+}
+
 struct Identity {
     std::wstring first, last, email, serial;
 };
@@ -546,7 +617,8 @@ void validate_identity(const Identity& id) {
     }
 }
 
-void activate(const fs::path& state_path, const fs::path& target_exe, const Identity& id) {
+void activate(const fs::path& state_path, const fs::path& target_exe, const Identity& id,
+              bool arm_guard = true) {
     validate_identity(id);
     load_or_snapshot(state_path);
     int removed = clean_cache();
@@ -580,10 +652,13 @@ void activate(const fs::path& state_path, const fs::path& target_exe, const Iden
     RegCloseKey(run);
     std::wcout << L"[+] registered: " << id.first << L" " << id.last << L" <" << id.email
                << L">  S/N " << id.serial << L"\n";
+    if (arm_guard) ensure_guard(state_path, target_exe.parent_path(),
+                                exe_dir() / L"IDMan.patched.exe");
 }
 
 void restore_registry(const fs::path& state_path) {
     BackupState st = load_state(state_path);
+    signal_guard_stop();
     HKEY k = nullptr;
     LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, kMainKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
                              &k, nullptr);
@@ -714,6 +789,7 @@ void print_help() {
         << L"  start      Deploy if needed, activate, and launch the patched runtime (default workflow)\n"
         << L"  restore    Restore registry values saved in the per-user backup state\n"
         << L"  stop       Stop patched IDM processes running from the portable runtime directory\n"
+        << L"  guard      Run the silent launch guardian (normally started automatically by activate/start)\n"
         << L"  detect     Auto-detect the installed IDM directory (Uninstall, COM, ExePath, backup, process, App Paths)\n"
         << L"  install    Backup and replace the actual installed IDMan.exe in place (Administrator)\n"
         << L"  status     Show hashes and backup state path\n\n"
@@ -977,6 +1053,143 @@ int stop_patched(const fs::path& dest) {
     return stopped;
 }
 
+void guard_log(const std::wstring& line) {
+    try {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t ts[48]{};
+        swprintf_s(ts, L"%04u-%02u-%02u %02u:%02u:%02u ", st.wYear, st.wMonth, st.wDay,
+                   st.wHour, st.wMinute, st.wSecond);
+        fs::path dir = local_appdata() / L"IDM-Reverse" / L"state";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        std::ofstream f((dir / L"guard.log").wstring(), std::ios::binary | std::ios::app);
+        std::string bytes = to_narrow(std::wstring(ts) + line + L"\r\n");
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    } catch (...) {
+    }
+}
+
+// Silent per-user guardian. If a shortcut, the Windows startup entry or the
+// browser integration launches the untouched installed EXE while our portable
+// runtime is not running, the stock process is replaced before its delayed
+// server check can reject the local identity or overwrite ExePath.
+int guard_loop(const Options& o) {
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, kGuardMutex);
+    if (!mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        return 0;
+    }
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, kGuardStopEvent);
+    if (stop) ResetEvent(stop);
+
+    struct GuardHandles {
+        HANDLE mutex = nullptr;
+        HANDLE stop = nullptr;
+        ~GuardHandles() {
+            if (stop) CloseHandle(stop);
+            if (mutex) CloseHandle(mutex);
+        }
+    } handles{mutex, stop};
+
+    const fs::path backup_root = local_appdata() / L"IDM-Reverse" / L"state";
+    const fs::path state_path =
+        fs::path(opt(o, L"--state", (backup_root / L"original_state.ini").wstring()));
+    const fs::path dest(
+        opt(o, L"--dest", (local_appdata() / L"Programs" / L"IDM-Reverse" / L"IDM").wstring()));
+    std::error_code ec;
+    fs::path runtime = fs::weakly_canonical(dest / L"IDMan.exe", ec);
+    if (ec || !fs::exists(runtime)) {
+        guard_log(L"guard inactive: portable runtime not deployed at " + dest.wstring());
+        return 0;
+    }
+    if (!fs::exists(state_path)) {
+        guard_log(L"guard inactive: backup snapshot not found");
+        return 0;
+    }
+    DetectedInstall det = detect_install(state_path);
+    if (!det.valid) {
+        guard_log(L"guard inactive: installed IDM could not be verified");
+        return 0;
+    }
+    if (det.patched) {
+        guard_log(L"guard inactive: installed copy is already patched");
+        return 0;
+    }
+    fs::path stock = fs::weakly_canonical(det.exe, ec);
+    if (ec) stock = det.exe;
+    if (_wcsicmp(stock.c_str(), runtime.c_str()) == 0) {
+        guard_log(L"guard inactive: stock and runtime paths are identical");
+        return 0;
+    }
+    guard_log(L"guard started pid=" + std::to_wstring(GetCurrentProcessId()) +
+              L"; protecting " + stock.wstring() + L" -> " + runtime.wstring());
+
+    for (;;) {
+        if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) break;
+        bool runtime_alive = false;
+        std::vector<DWORD> intruders;
+        for (const auto& [pid, path] : list_idman_processes()) {
+            fs::path running(path);
+            fs::path canon = fs::weakly_canonical(running, ec);
+            if (ec) canon = running;
+            if (_wcsicmp(canon.c_str(), runtime.c_str()) == 0) runtime_alive = true;
+            else if (_wcsicmp(canon.c_str(), stock.c_str()) == 0) intruders.push_back(pid);
+        }
+        if (!intruders.empty()) {
+            for (DWORD pid : intruders) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                if (!hp) {
+                    guard_log(L"could not open stock IDM pid " + std::to_wstring(pid) +
+                              L" (Win32 error " + std::to_wstring(GetLastError()) + L")");
+                    continue;
+                }
+                if (TerminateProcess(hp, 0)) {
+                    WaitForSingleObject(hp, 3000);
+                    guard_log(L"intercepted stock IDM launch, terminated pid " +
+                              std::to_wstring(pid));
+                } else {
+                    guard_log(L"could not terminate stock IDM pid " + std::to_wstring(pid) +
+                              L" (Win32 error " + std::to_wstring(GetLastError()) + L")");
+                }
+                CloseHandle(hp);
+            }
+            try {
+                Identity id;
+                id.first = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"FName", 0);
+                id.last = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"LName", 0);
+                id.email = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"Email", 0);
+                id.serial = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"Serial", 0);
+                if (id.first.empty() || id.last.empty() || id.email.empty() || id.serial.size() != 23)
+                    id = default_identity();
+                activate(state_path, runtime, id);
+                if (runtime_alive) {
+                    guard_log(L"runtime already running; refreshed registry after interception");
+                } else {
+                    DWORD new_pid = 0;
+                    if (launch_process(runtime, dest, new_pid)) {
+                        guard_log(L"launched patched runtime pid " + std::to_wstring(new_pid));
+                    } else {
+                        guard_log(L"failed to launch patched runtime, Win32 error " +
+                                  std::to_wstring(GetLastError()));
+                    }
+                }
+            } catch (const std::exception& e) {
+                guard_log(L"recovery failed: " +
+                          std::wstring(e.what(), e.what() + std::strlen(e.what())));
+            }
+            if (stop) WaitForSingleObject(stop, 1200);
+            else Sleep(1200);
+        } else {
+            if (stop) WaitForSingleObject(stop, 120);
+            else Sleep(120);
+        }
+    }
+    guard_log(L"guard stopped");
+    return 0;
+}
+
 int run(const Options& o) {
     const fs::path tool_dir = exe_dir();
     const fs::path backup_root = local_appdata() / L"IDM-Reverse" / L"state";
@@ -1064,6 +1277,9 @@ int run(const Options& o) {
         std::wcout << L"[+] started patched IDM, pid " << pid << L"\n";
         return 0;
     }
+    if (o.command == L"guard") {
+        return guard_loop(o);
+    }
     if (o.command == L"restore") {
         restore_registry(state_path);
         return 0;
@@ -1104,7 +1320,11 @@ int run(const Options& o) {
         if (o.kv.count(L"--last")) id.last = opt(o, L"--last");
         if (o.kv.count(L"--email")) id.email = opt(o, L"--email");
         if (o.kv.count(L"--serial")) id.serial = opt(o, L"--serial");
-        activate(state_path, fs::absolute(target), id);
+        // The installed EXE is now the patched build, so every launch path is
+        // safe by itself and the portable-launch guard is no longer needed.
+        activate(state_path, fs::absolute(target), id, false);
+        signal_guard_stop();
+        std::wcout << L"[*] in-place install active; background guard stopped/not needed\n";
         return 0;
     }
     if (o.command == L"status") {

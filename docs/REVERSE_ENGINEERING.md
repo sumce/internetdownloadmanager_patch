@@ -1,4 +1,4 @@
-﻿# Reverse Engineering Notes — IDM 6.43 Build 21 (6.43.21.8)
+# Reverse Engineering Notes — IDM 6.43 Build 21 (6.43.21.8)
 
 This document records how the original x86 binary handles registration/trial state and why three specific byte patches disable the checks while keeping the application functional.
 
@@ -162,3 +162,18 @@ Not claimed:
 - Server-dependent entitlements such as update rights or support SLAs.
 - Compatibility with other IDM versions or future builds whose offsets/signature/checks differ.
 - In-place modification of `C:\Program Files (x86)` happened only if `install` is run from an elevated shell; in the development environment the verified runtime is under `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM` because the filtered token could not write Program Files.
+
+## 9. v1.3.1 — why a stock launch can still show the fake-serial dialog
+
+The three patches stop the online adjudication path inside the **patched** process, but they cannot change what an untouched installed copy does when the user later starts it. The portable workflow writes a locally generated registration identity into HKCU. If the portable runtime is not running and Windows starts the untouched `C:\Program Files (x86)\Internet Download Manager\IDMan.exe` (desktop icon, startup or browser helper), that stock process reads the identity, briefly looks registered, contacts its server on its delayed timer, writes a rejection blob into the hidden Full tracker, and exits with the fake-serial warning.
+
+This happened in the v1.3.0 session: the portable instances ended at 10:43 on 2026-12-23; the stock installed EXE then handled an Edge-initiated download at 10:49, changed `ExePath` back to Program Files, and the hidden Full tracker received a 256-byte `MData` value at 10:50:57. The blob began `5e 91 8f e4 5f 6a 23 de …`, the rejection state independently observed in the stock control experiment. The warning therefore came from the unpatched copy about seven minutes after the patched instances had already ended.
+
+The code-level patch does not need a fourth byte patch to address this launch-class boundary. v1.3.1 adds `idm_guard.exe`, a silent per-user companion:
+
+1. It verifies the installed copy is the untouched original and obtains the installed path through the same `detect_install` chain (including a custom-location snapshot).
+2. It polls running `IDMan.exe` image paths. A process at the untouched installed path is terminated immediately, well before the ~60 s server timer.
+3. It reads the current local identity from HKCU, invokes the normal activation path (which clears `MData`, `Version`, `Version32`, etc.), repairs `ExePath` and the startup entry, and launches the patched runtime if no patched process is already alive.
+4. `Stop` leaves the guard ready. `Restore` sets its named stop event, removes `Run\IDMGuard`, and restores the original registry snapshot. In-place installation removes the guard's reason to exist because the installed path itself becomes the patched binary. The guard records decisions in `%LOCALAPPDATA%\IDM-Reverse\state\guard.log`.
+
+This is process-level launch mediation, not a new cryptographic bypass. The actual registration logic remains the six changed bytes in `sub_525170` plus the Full flag and trial-limit patches described above. For users who want all launch paths permanently covered without a per-user background process, the supported route is the existing elevated in-place `install` command.

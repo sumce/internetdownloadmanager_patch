@@ -1,4 +1,4 @@
-﻿# Native C++ Architecture — CLI + Win32 GUI (v1.3.0)
+# Native C++ Architecture — CLI + Win32 GUI (v1.3.0)
 
 Version 1.3.0 ships **two native x64 executables built from C++20/Win32 source**: an automation engine (`idm_patcher.exe`) and a GUI front-end (`idm_patcher_gui.exe`). No Python, no .NET runtime, no third-party packages, no installer framework.
 
@@ -171,3 +171,29 @@ Logical client area reduced from 980×872 to 880×650; measured 150%-DPI outer b
 - GUI auto-language on Chinese Windows: 简体中文. Switched live English → 繁體中文 → 简体中文; screenshots `docs/evidence/gui-dashboard-en.png`, `gui-dashboard-zh-CN.png`, `gui-dashboard-zh-TW.png`. `gui.ini` saved `lang=ZH_CN`.
 - GUI Start under 繁體中文: invoked `idm_patcher.exe start ... --source-install "C:\Program Files (x86)\Internet Download Manager"`, launched patched IDM PID 35776, status `執行中 • 補丁版 PID 35776`, Full • Codex Research; switched to 简体中文 showed `运行中 • 补丁版 PID 35776`, `原版校验通过`.
 
+## v1.3.1 — registry hardening and silent launch guard
+
+### Problem addressed
+
+v1.3.0 worked while the patched portable process was alive, but it had no ownership of later launches from shortcuts/browser integration. Those launch the untouched installed EXE, which can read our injected HKCU identity, contact Tonec's server, write rejection `MData`, and exit with the fake-serial warning. v1.3.0's released CLI also failed to re-enter `start` on this machine with `open hidden key for write failed: 拒绝访问。(5)` while requesting `KEY_ALL_ACCESS`, even though value writes were independently confirmed allowed. The rebuilt source/engine switched to `KEY_READ | KEY_SET_VALUE | KEY_WOW64_32KEY` and succeeded. The precise defect in the old executable was not isolated further; shipping the rebuilt binaries is required.
+
+### Silent guard design (`idm_guard.exe`)
+
+- The CLI translation unit is compiled a second time with `/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup` to produce a 503,296-byte windowless companion. It exposes `idm_guard.exe guard --state … --dest … --patched …` and reuses the same detection, snapshot, activation and launch code as the CLI.
+- `activate()` calls `ensure_guard()` unless suppressed by in-place `install`. It writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IDMGuard` pointing to the companion plus explicit state/dest/patched arguments, then starts the companion with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`. A named mutex `Local\IDMPatchStudioGuardMutex_v1` keeps it single-instance.
+- The guard checks the runtime exists and detects the installed copy. If the installed copy is already patched it exits/inactive. Otherwise it records the stock EXE and patched runtime canonical paths and polls Toolhelp32 process image paths at ~120 ms.
+- On detecting a process at the stock installed path it calls `TerminateProcess` (same-user process), then reads current HKCU `FName/LName/Email/Serial` (falling back to defaults only if malformed/missing), calls the normal `activate()` path to clear cached rejection values and repair `ExePath`/`Run\IDMan`, and either launches the patched runtime or, if it was already alive, only repairs registry state. Startup activation is separated from identity by default with validation before any write.
+- A named manual-reset event `Local\IDMPatchStudioGuardStop_v1` signals shutdown. `restore_registry()` signals it before restoring values; `signal_guard_stop()` also deletes `Run\IDMGuard`. In-place `install` calls `activate(..., arm_guard=false)` and signals stop because the installed path itself is patched and the stock-launch hazard no longer exists.
+- Log lines with local timestamp are appended UTF-8 to `%LOCALAPPDATA%\IDM-Reverse\state\guard.log`. The GUI helper row reads `idm_patcher.exe • v1.3.1-native + guard ready` (localized), and intro log explains guard/Stop/Restore behavior.
+- `idm_patcher.exe guard` is also accepted for diagnostics. `stop` only terminates the patched runtime; guard stays active. That is intentionally different from `restore`, which disables both patched registry state and guard.
+
+### v1.3.1 final binaries
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 503,296 | `310361885807222e05b1b7c376e2501949c0fb1e15faf3b57f84e2e13f1c36c0` |
+| `idm_patcher_gui.exe` | 374,784 | `a089702616917317f75e6d9db0ca849ec3eca19b2063eddc9072dc7627cf8c10` |
+| `idm_guard.exe` | 503,296 | `5a3207523071d1df751fd82677ccb1cf9d2beaca514900dc34a5ad1d9d57eba1` |
+| `IDMan.patched.exe` | 7,244,656 | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
+
+CLI and guard hashes were identical across repeated `/Brepro` builds. GUI layout and logical dimensions are unchanged (1324×1022 actual at 150% DPI); only version/helper wording, intro-log guard note, and binary bytes changed. Evidence screenshots are refreshed for English, Simplified Chinese and Traditional Chinese.
