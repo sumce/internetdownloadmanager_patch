@@ -1,4 +1,4 @@
-# IDM Patch Studio v1.3.1 — Compact Multilingual Native GUI + CLI + Launch Guard
+# IDM Patch Studio v1.3.2 — Native GUI + CLI + Launch Guard + Local Serial Keygen
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)
@@ -8,13 +8,43 @@
 ![Languages: EN 简体 繁體](https://img.shields.io/badge/languages-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blueviolet.svg)
 ![Tested build: 6.43.21.8](https://img.shields.io/badge/IDM-6.43.21.8-green.svg)
 
-A reverse-engineered local registration-bypass patch for **Internet Download Manager 6.43 Build 21 (file version 6.43.21.8, 12/19/2026)**, with a compact **native Win32 GUI**, a **multilingual interface**, accurate **installed-location detection**, a **scriptable native CLI**, and a **silent per-user launch guard**. No Python. No .NET runtime. No third-party packages.
+A reverse-engineered local registration-bypass patch for **Internet Download Manager 6.43 Build 21 (file version 6.43.21.8, 12/19/2026)**, with a compact **native Win32 GUI**, a **multilingual interface**, accurate **installed-location detection**, a **scriptable native CLI**, a **silent per-user launch guard**, and a built-in **local math-valid serial generator (`keygen`)**. No Python. No .NET runtime. No third-party packages.
 
 ![IDM Patch Studio English dashboard](docs/evidence/gui-dashboard-en.png)
 
 Localized screenshots: [简体中文](docs/evidence/gui-dashboard-zh-CN.png) · [繁體中文](docs/evidence/gui-dashboard-zh-TW.png) · [English](docs/evidence/gui-dashboard-en.png)
 
-> **Scope:** binary-patch registration bypass for research and interoperability. It is **not** a keygen and does not forge a server-signed license. Verified only against the exact x86 build above; other builds are rejected by SHA-256. Internet Download Manager is proprietary software by Tonec FZE; this project is not affiliated with or endorsed by Tonec.
+> **Scope:** local binary-patch registration bypass plus a local-format keygen for research and interoperability. The keygen reproduces the stock registration dialog's alphabet/base-37/modulus checks; it does **not** forge a server-signed license or produce a server-accepted genuine serial. Verified only against the exact x86 build above; other builds are rejected by SHA-256. Internet Download Manager is proprietary software by Tonec FZE; this project is not affiliated with or endorsed by Tonec.
+
+## What's new in v1.3.2 — built-in local serial generator (`keygen`)
+
+The reverse-engineering notes already identified the stock registration dialog's local serial check in `sub_525240` / `sub_526240`. v1.3.2 exposes that math as a native command:
+
+```bat
+dist\idm_patcher.exe keygen
+dist\idm_patcher.exe keygen --count 5
+dist\idm_patcher.exe keygen --full 1
+```
+
+Example output from the final v1.3.2 binary:
+
+```text
+first=Margaret
+last=Knuth
+email=m.knuth196@ex.invalid
+serial=K5NUT-9VJSQ-78I12-KW0NX
+```
+
+Algorithm reproduced exactly:
+
+1. Serial shape is `XXXXX-XXXXX-XXXXX-XXXXX` (23 characters, hyphens at 5/11/17, uppercase alphanumeric).
+2. Each 5-character group is evaluated with IDM's 36-symbol alphabet `2YOPB3AQCVUXMNRS97WE0IZD4KLFGHJ8165T`. Each symbol maps to a digit 0–35 and the value is accumulated as `v = v*37 + digit`.
+3. Groups 1–4 must be nonzero and satisfy `v % 43 == 0`, `v % 23 == 0`, `v % 17 == 0`, `v % 53 == 0` respectively.
+4. The generator chooses four base-37 digits per group using `BCryptGenRandom` (rejection sampling for uniformity), solves for the fifth digit modulo the required divisor, rejects values outside alphabet range/nonzero, and prints fresh serials. `--full 1` also emits a compatible random ASCII name and short `@ex.invalid` e-mail accepted by the dialog's local e-mail shape check.
+
+Validation against 1,000 generated serials: all 1,000 were unique, all matched shape/alphabet, and every group was nonzero and divisible by its required modulus. The old hardcoded default serial (`Q7MRT-4VXKP-9HZND-2WCFJ`) does **not** pass those dialog checks; it remains only as the legacy shape-valid startup identity. A generated identity was entered into the v1.3.2 GUI and activated live: `v6.43b21 Full • Margaret Allen`, serial `0SC0G-XTOMP-H0Q3C-JFCL2`; the running screenshot now shows this generated identity.
+
+**Boundary:** this is a local registration-dialog serial generator, not a valid-server-license keygen. Stock IDM still rejects generated serials after its delayed online check. Against the patched runtime it supplies a fresh dialog-valid identity/registration display, while the actual activation continues to come from the three binary patches plus launch guard. Reproducing server-accepted keys would require Tonec's signing key/issuer state, not derivable from this client binary.
 
 ## v1.3.1 hotfix — fake-serial warning after using the normal IDM icon or browser
 
@@ -31,7 +61,7 @@ The warning shown in the user screenshot (“一个假冒的序列号被用来�
 
 In addition, the v1.3.0 release CLI failed when starting again here with `open hidden key for write failed: 拒绝访问。(5)` while reopening the hidden cache key with broad `KEY_ALL_ACCESS` rights. Clicking **Start** could therefore not repair the state automatically. Rebuilding the current source with least-privilege access resolved the reproducible failure; the exact fault inside the older binary was not isolated further.
 
-### Fixes in v1.3.1
+### Fixes introduced in v1.3.1
 
 1. **Silent launch guard (`idm_guard.exe`, new).** `activate`/`start` now launches a windowless native companion and registers it per-user as `HKCU\…\Run\IDMGuard`. It watches for the untouched installed `IDMan.exe` (including a custom-location original). If a later desktop shortcut, Start menu icon, startup or browser integration launches the stock copy, the guard terminates it within a fraction of a second — far inside the ~60 s adjudication grace period — clears any rejection cache, repairs `ExePath`/`Run\IDMan`, and launches the verified patched runtime instead.
 2. **Stop vs. restore semantics.** **Stop Patched IDM** stops only the runtime; the silent guard stays armed and redirects the next ordinary IDM launch back to the patched copy. **Restore Original Trial** signals the guard to exit, removes `Run\IDMGuard`, and restores the original registry/startup values. **Install In-Place (Admin)** stops/disables the guard because the installed binary itself is then patched.
@@ -87,11 +117,11 @@ Every candidate must exist and hash to either the untouched original (`b5d115…
 
 Requirements: Windows 10/11 x64 and IDM 6.43 Build 21 installed (default or custom location).
 
-1. Download/clone the repo or the Release v1.3.1 assets; keep `dist\idm_patcher_gui.exe`, `dist\idm_patcher.exe` **and** `dist\idm_guard.exe` together.
+1. Download/clone the repo or the Release v1.3.2 assets; keep `dist\idm_patcher_gui.exe`, `dist\idm_patcher.exe` **and** `dist\idm_guard.exe` together.
 2. If IDM is not installed, run `dist\idman643build21.exe` (unmodified official trial installer). Skip if already installed.
 3. Double-click `IDMPatchStudio.cmd` or run `dist\idm_patcher_gui.exe`.
 4. Check **Install source**: it should show your actual path + `original verified` (or `already patched`). Theme/language can be changed at top right at any time.
-5. Optionally edit First name / Last name / E-mail / Serial. Default: `Codex Research <codex@example.invalid>`, serial `Q7MRT-4VXKP-9HZND-2WCFJ`.
+5. Optionally edit First name / Last name / E-mail / Serial. For a fresh local-dialog-valid identity, run `dist\idm_patcher.exe keygen --full 1` and copy its four `first/last/email/serial` values into the GUI (the v1.3.2 screenshots show generated identity `Margaret Allen` / `0SC0G-XTOMP-H0Q3C-JFCL2`). The legacy defaults `Codex Research` / `Q7MRT-4VXKP-9HZND-2WCFJ` are shape-valid but do not satisfy the original dialog's modulus checks.
 6. Press **▶ Start Patched IDM**. The GUI invokes the native engine to deploy the private portable runtime if needed, snapshot original registry values on first run, clear stale trial caches, write the registration fields, arm the silent launch guard, and launch patched IDM. Status changes to `Running • patched PID xxxx` and `v6.43b21 Full`. The log shows `[+] background guard armed`.
 
 After that, you may use the normal desktop/browser workflow. If the portable patched IDM is not running and something opens the untouched installed `IDMan.exe`, the guard replaces it with the patched runtime. Keep the three tool executables at a stable path: the guard's HKCU startup entry points at that `idm_guard.exe`. To return to original behavior, press **Stop Patched IDM**, then **Restore Original Trial**; do not disable only the guard while leaving the patched registry identity active.
@@ -128,6 +158,9 @@ dist\idm_patcher.exe detect --quiet 1
 dist\idm_patcher.exe status
 dist\idm_patcher.exe start
 dist\idm_patcher.exe start --first Ada --last Lovelace --email ada@example.invalid --serial Q7MRT-4VXKP-9HZND-2WCFJ
+dist\idm_patcher.exe keygen
+dist\idm_patcher.exe keygen --count 5
+dist\idm_patcher.exe keygen --full 1
 dist\idm_patcher.exe stop
 dist\idm_patcher.exe guard
 dist\idm_patcher.exe activate
@@ -138,19 +171,20 @@ dist\idm_patcher.exe install
 ```
 
 - `detect` prints path, executable, build classification, SHA-256 and evidence. `--quiet 1` prints only the directory (used by the GUI).
+- `keygen` prints one local-dialog-valid serial per line. `--count N` asks for 1–100000 fresh serials; `--full 1` prints `first=`, `last=`, `email=`, `serial=` for a ready-to-paste identity. The generator does not contact the network and does not make a serial server-authorized.
 - `--source-install DIR` explicitly overrides detection for `detect/status/start/deploy/build`; `--target DIR` overrides `install` destination.
 - Other global options: `--state PATH`, `--patched EXE`, `--dest DIR`, `--help`, `--version`.
 - `guard` runs the same silent launch watcher explicitly; normally `activate`/`start` launches `idm_guard.exe` automatically, so manual use is only for diagnostics. `%LOCALAPPDATA%\IDM-Reverse\state\guard.log` contains timestamped decisions.
 
-Native versions: CLI `1.3.1-native`, GUI `v1.3.1`, guard `idm_guard.exe` from the same engine.
+Native versions: CLI `1.3.2-native`, GUI `v1.3.2`, guard `idm_guard.exe` from the same engine.
 
 ## Binaries (no Python / .NET)
 
 | Property | CLI engine | GUI | Silent guard |
 |---|---|---|---|
 | File | `dist/idm_patcher.exe` | `dist/idm_patcher_gui.exe` | `dist/idm_guard.exe` |
-| Size | **503,296 bytes** | **374,784 bytes** | **503,296 bytes** |
-| SHA-256 | `310361885807222e05b1b7c376e2501949c0fb1e15faf3b57f84e2e13f1c36c0` | `a089702616917317f75e6d9db0ca849ec3eca19b2063eddc9072dc7627cf8c10` | `5a3207523071d1df751fd82677ccb1cf9d2beaca514900dc34a5ad1d9d57eba1` |
+| Size | **509,952 bytes** | **374,784 bytes** | **510,464 bytes** |
+| SHA-256 | `be78a52ee2d4296d392b04d91fb421ef3f5c1dbda0b52718291a27c6e649cdbf` | `d216cb5fa735f67f9b8da21c3a9c9d173a74b72a13d105a5f5f1cabbeb328b2a` | `2f8f6a573d212477f6a5d786b9055391de319c0f68721268e43a351898019fe3` |
 | Architecture | x64 PE32+ console | x64 PE32+ GUI | x64 PE32+ windowless companion |
 | Runtime deps | None; static MSVC CRT | None; static MSVC CRT | None; static MSVC CRT |
 | DLL imports | Windows system DLLs only (`KERNEL32`, `ADVAPI32`, `bcrypt`) | `KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `SHELL32`, `COMCTL32`, `COMDLG32`, `bcrypt` | `KERNEL32`, `ADVAPI32`, `bcrypt` |
@@ -162,7 +196,7 @@ All built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 
 | Path | Description |
 |---|---|
 | [`dist/idm_patcher_gui.exe`](dist/idm_patcher_gui.exe) | Compact multilingual GUI |
-| [`dist/idm_patcher.exe`](dist/idm_patcher.exe) | Native engine/CLI with `detect`, `stop`, etc. |
+| [`dist/idm_patcher.exe`](dist/idm_patcher.exe) | Native engine/CLI with `keygen`, `detect`, `stop`, etc. |
 | [`dist/idm_guard.exe`](dist/idm_guard.exe) | Silent per-user launch guard: redirects untouched-install launches to the patched runtime |
 | [`src/idm_patcher.cpp`](src/idm_patcher.cpp), [`src/idm_patcher_gui.cpp`](src/idm_patcher_gui.cpp) | Complete C++20 sources |
 | [`src/build.cmd`](src/build.cmd), [`CMakeLists.txt`](CMakeLists.txt) | Build all three executables |
@@ -175,7 +209,7 @@ All built with MSVC 19.52 C++20, `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Baseline/control/soak/CLI/GUI/multilingual/custom-location tests |
 | [`docs/UPSTREAM_INSTALLER.md`](docs/UPSTREAM_INSTALLER.md) | Installer signature/hash/provenance |
 
-Prebuilt assets: [GitHub Releases v1.3.1](https://github.com/sumce/internetdownloadmanager_patch/releases/tag/v1.3.1). Assets: GUI, CLI, silent guard, standalone patched EXE, portable ZIP, official installer, SHA256SUMS.
+Prebuilt assets: [GitHub Releases v1.3.2](https://github.com/sumce/internetdownloadmanager_patch/releases/tag/v1.3.2). Assets: GUI, CLI, silent guard, standalone patched EXE, portable ZIP, official installer, SHA256SUMS.
 
 ## Why registry-only activation fails (reverse-engineering summary)
 
@@ -202,9 +236,9 @@ Each build asserts original bytes, verifies final SHA-256 and recomputes PE chec
 | Artifact | SHA-256 |
 |---|---|
 | Original `IDMan.exe` 6.43.21.8 | `b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2` |
-| `idm_patcher.exe` v1.3.1 | `310361885807222e05b1b7c376e2501949c0fb1e15faf3b57f84e2e13f1c36c0` |
-| `idm_patcher_gui.exe` v1.3.1 | `a089702616917317f75e6d9db0ca849ec3eca19b2063eddc9072dc7627cf8c10` |
-| `idm_guard.exe` v1.3.1 | `5a3207523071d1df751fd82677ccb1cf9d2beaca514900dc34a5ad1d9d57eba1` |
+| `idm_patcher.exe` v1.3.2 | `be78a52ee2d4296d392b04d91fb421ef3f5c1dbda0b52718291a27c6e649cdbf` |
+| `idm_patcher_gui.exe` v1.3.2 | `d216cb5fa735f67f9b8da21c3a9c9d173a74b72a13d105a5f5f1cabbeb328b2a` |
+| `idm_guard.exe` v1.3.2 | `2f8f6a573d212477f6a5d786b9055391de319c0f68721268e43a351898019fe3` |
 | `IDMan.patched.exe` | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
 | `IDM-6.43.21-patched-portable.zip` | `c9e1719d15526e7a93b3e5bafd237deff7f644f17042d4ff93e36a8b96ca4af8` |
 | `idman643build21.exe` | `8be8f81888e387ab4a801e9012339e1e254295fd6377197ce56afa1ef374131c` |
@@ -212,6 +246,15 @@ Each build asserts original bytes, verifies final SHA-256 and recomputes PE chec
 Patched PE checksum `0x006F465A` verified. Patched Authenticode signature invalid after modification as expected; original installed binary/backup remains signed.
 
 ## Verification highlights
+
+### v1.3.2 (local keygen)
+
+- **Mathematical validation:** 1,000 generated serials were checked independently in Python against the decompiled `sub_525240` rules. All 1,000 were unique and printable, all had length 23 with hyphens only at indices 5/11/17, every character belonged to the 36-symbol alphabet, and every group decoded to a nonzero value divisible by its required modulus (43/23/17/53). Group maxima/minima observed were all within representable base-37 digit range 0–35; no NUL/out-of-alphabet characters.
+- **Old default comparison:** legacy `Q7MRT-4VXKP-9HZND-2WCFJ` decodes to residues `21 mod 43`, `2 mod 23`, `10 mod 17`, `51 mod 53`, so it fails the original registration dialog's local math. This is why v1.3.2 adds generated identities.
+- **`--full 1` sample:** emitted `first=Margaret`, `last=Knuth`, `email=m.knuth196@ex.invalid`, `serial=K5NUT-9VJSQ-78I12-KW0NX`; shorter e-mail fits the compact GUI field while still satisfying the original dialog e-mail shape rules.
+- **Actual activation with generated identity:** fresh `keygen --full 1` output `Margaret Allen <m.allen539@ex.invalid>`, serial `0SC0G-XTOMP-H0Q3C-JFCL2` was entered in the v1.3.2 GUI; Start registered it and launched patched IDM PID18140. GUI showed `v6.43b21 Full • Margaret Allen`, `运行中 • 补丁版 PID 18140`, helper `v1.3.2-native • 序列号/守护`; refreshed screenshots (all languages) show the generated data fitting cleanly.
+- **CLI boundary:** `keygen` is local random generation only; it makes no network request and does not produce a server-authorized license. The three binary patches and launch guard are unchanged.
+- **Known issue unchanged:** a prior v1.3.1 long-running test PID39436 later ended with the same Windows Error Reporting `IDMan.exe` / `CRYPT32.dll_unloaded` access violation (`0xc0000005` at `0x5d540`) observed in earlier stock and patched runs. v1.3.2 does not claim to fix that termination fault and `keygen` does not touch it; after any such exit, the guard still redirects the next ordinary IDM launch to the patched runtime.
 
 ### v1.3.1
 

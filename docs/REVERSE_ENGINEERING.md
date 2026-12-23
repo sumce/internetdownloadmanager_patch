@@ -177,3 +177,31 @@ The code-level patch does not need a fourth byte patch to address this launch-cl
 4. `Stop` leaves the guard ready. `Restore` sets its named stop event, removes `Run\IDMGuard`, and restores the original registry snapshot. In-place installation removes the guard's reason to exist because the installed path itself becomes the patched binary. The guard records decisions in `%LOCALAPPDATA%\IDM-Reverse\state\guard.log`.
 
 This is process-level launch mediation, not a new cryptographic bypass. The actual registration logic remains the six changed bytes in `sub_525170` plus the Full flag and trial-limit patches described above. For users who want all launch paths permanently covered without a per-user background process, the supported route is the existing elevated in-place `install` command.
+
+## 10. v1.3.2 — exact local serial-generation algorithm
+
+The stock registration dialog performs purely local serial arithmetic before storing anything. `sub_526240` reads the fields, requires the serial to be 23 uppercase characters with hyphens at positions 5/11/17, splits it into four 5-character groups, and calls `sub_525240(group, &out)` on each. `sub_525240` is:
+
+```c
+int decode_group(const char *s, uint32_t *out) {
+    *out = 0;
+    for (int i = 0; i < 5; ++i) {
+        int digit = 0;
+        while (alphabet[digit] != s[i])
+            if (++digit >= 36) return 0;
+        *out = digit + 37 * *out;
+    }
+    return 1;
+}
+```
+
+`alphabet` is initialized immediately before the dialog reads fields via `qmemcpy(&byte_87D408, "2YOPB3AQCVUXMNRS97WE0IZD4KLFGHJ8165T", 36)`. Thus there are only 36 symbols with digit values 0..35, but accumulation uses radix 37. `OnOk` then requires `out != 0` and checks `out % 43`, `% 23`, `% 17`, `% 53` for groups 1–4 respectively. Failure displays the registration error and does not write; success writes `FName/LName/Email/Serial` to HKLM/HKCU and later invokes the online path, which remains authoritative.
+
+The built-in `idm_patcher.exe keygen` command implements this as a generator:
+
+- For each group, choose four random digits uniformly from 0..35 using `BCryptGenRandom` with rejection sampling.
+- Compute `prefix = ((((d0)*37+d1)*37+d2)*37+d3)`. Solve the last digit `d4 = (-prefix*37) mod divisor`. For divisors 43 and 53 the residue lies in 0..52; if it exceeds 35 this prefix has no alphabet symbol, so retry. For 17 and 23 the residue always lies 0..35.
+- Value = `prefix*37+d4` is immediately divisible by the target modulus and all five digits are valid alphabet indices. Reject the all-zero value.
+- Emit symbols `alphabet[d0..d4]`; join the four groups with hyphens. All 36^5 possible digit tuples are representable; arithmetic uses small integers only.
+
+This is a combinatorial generator of serials that pass the local dialog filter, not a keygen for valid server-signed licenses. The server verdict is computed remotely; local generation cannot forge it. The old hardcoded default `Q7MRT-4VXKP-9HZND-2WCFJ` is only shape-valid: decoding gives 13997209 (`mod43=21`), 45451728 (`mod23=2`), 31486135 (`mod17=10`), 923735 (`mod53=51`). Freshly generated v1.3.2 serials satisfy every local constraint; patched IDM still becomes Full because of the three binary patches, not because the generated string is server-issued.

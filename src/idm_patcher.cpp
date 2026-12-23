@@ -5,7 +5,7 @@
 //   cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE idm_patcher.cpp ^
 //      /Fe:idm_patcher.exe advapi32.lib bcrypt.lib
 //
-// Commands: build, deploy, activate, start, stop, restore, install, status, guard
+// Commands: keygen, build, deploy, activate, start, stop, restore, install, status, guard
 //
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -35,7 +36,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.3.1-native";
+constexpr const wchar_t* kVersion = L"1.3.2-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -604,6 +605,76 @@ Identity default_identity() {
     return {L"Codex", L"Research", L"codex@example.invalid", L"Q7MRT-4VXKP-9HZND-2WCFJ"};
 }
 
+// ---------------------------------------------------------------------------
+// Local serial generator (reverse-engineered from sub_525240 / dialog OnOk)
+// ---------------------------------------------------------------------------
+
+// The stock registration dialog maps the 36-character alphabet into base-37
+// digits and requires each 5-character group to be nonzero and divisible by
+// 43, 23, 17 and 53 respectively. These checks are only the dialog's local
+// format/typo filter; a genuine license also requires server authorization.
+constexpr char kSerialAlphabet[] = "2YOPB3AQCVUXMNRS97WE0IZD4KLFGHJ8165T";
+constexpr uint32_t kGroupDivisors[] = {43, 23, 17, 53};
+
+uint32_t random_u32() {
+    uint32_t value = 0;
+    NTSTATUS st = BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&value), sizeof(value),
+                                  BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (st != 0) throw AppError("BCryptGenRandom failed: " + std::to_string(st));
+    return value;
+}
+
+// Uniform in [0, bound); rejection sampling removes modulo bias.
+uint32_t random_below(uint32_t bound) {
+    if (bound == 0) throw AppError("random_below: zero bound");
+    uint64_t range = 1ull << 32;
+    uint64_t limit = range - (range % bound);
+    for (;;) {
+        uint32_t v = random_u32();
+        if (v < limit) return static_cast<uint32_t>(v % bound);
+    }
+}
+
+std::string make_serial_group(uint32_t divisor) {
+    // sub_525240 accumulates five digits in base 37, but its alphabet has only
+    // 36 symbols (digit values 0..35). Pick the first four digits randomly,
+    // then solve for the fifth digit that makes the accumulated value divisible
+    // by the group's modulus. For moduli 43/53 the residue may be 36..52, in
+    // which case this prefix has no valid symbol; retry.
+    for (;;) {
+        uint32_t digits[5]{};
+        uint32_t prefix = 0;
+        for (int i = 0; i < 4; ++i) {
+            digits[i] = random_below(36);
+            prefix = prefix * 37 + digits[i];
+        }
+        uint32_t last = (divisor - (prefix * 37) % divisor) % divisor;
+        if (last > 35) continue;
+        digits[4] = last;
+        uint32_t value = prefix * 37 + last;
+        if (value == 0) continue;  // dialog requires a nonzero group
+        std::string group;
+        group.reserve(5);
+        for (int i = 0; i < 5; ++i) group.push_back(kSerialAlphabet[digits[i]]);
+        return group;
+    }
+}
+
+std::string generate_serial() {
+    std::string serial;
+    for (size_t i = 0; i < 4; ++i) {
+        if (i) serial.push_back('-');
+        serial += make_serial_group(kGroupDivisors[i]);
+    }
+    return serial;
+}
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
 void validate_identity(const Identity& id) {
     if (id.first.empty() || id.last.empty() || id.email.empty())
         throw AppError("first name, last name and email must not be empty");
@@ -739,6 +810,46 @@ bool has_opt(const Options& o, const wchar_t* key) {
     return o.kv.find(key) != o.kv.end();
 }
 
+int keygen_command(const Options& o) {
+    int count = 1;
+    if (has_opt(o, L"--count")) {
+        const std::wstring raw = opt(o, L"--count");
+        try {
+            size_t used = 0;
+            count = std::stoi(raw, &used);
+            if (used != raw.size()) throw std::invalid_argument("trailing");
+        } catch (...) {
+            throw AppError("--count must be an integer from 1 to 100000");
+        }
+        if (count < 1 || count > 100000)
+            throw AppError("--count must be an integer from 1 to 100000");
+    }
+    bool full = false;
+    if (has_opt(o, L"--full")) {
+        const std::wstring f = opt(o, L"--full");
+        full = (f == L"1" || f == L"true" || f == L"TRUE");
+    }
+    static const char* const first_names[] = {
+        "Ada", "Grace", "Alan", "Linus", "Margaret", "Dennis", "Barbara", "Ken", "Frances", "Donald"};
+    static const char* const last_names[] = {
+        "Lovelace", "Hopper", "Turing", "Torvalds", "Hamilton", "Ritchie", "Liskov", "Thompson", "Allen", "Knuth"};
+    for (int i = 0; i < count; ++i) {
+        std::string serial = generate_serial();
+        if (!full) {
+            std::cout << serial << "\n";
+        } else {
+            std::string first = first_names[random_below(static_cast<uint32_t>(std::size(first_names)))];
+            std::string last = last_names[random_below(static_cast<uint32_t>(std::size(last_names)))];
+            std::string email = lower_ascii(first.substr(0, 1)) + "." + lower_ascii(last) +
+                                std::to_string(10 + random_below(990)) + "@ex.invalid";
+            if (i) std::cout << "\n";
+            std::cout << "first=" << first << "\nlast=" << last << "\nemail=" << email
+                      << "\nserial=" << serial << "\n";
+        }
+    }
+    return 0;
+}
+
 void deploy_runtime(const fs::path& source_install, const fs::path& dest,
                     const fs::path& patched) {
     if (!fs::exists(source_install / L"IDMan.exe"))
@@ -783,6 +894,7 @@ void print_help() {
         << L"idm_patcher " << kVersion << L" - native C++/Win32 tool for IDM 6.43.21.8\n\n"
         << L"Usage: idm_patcher.exe <command> [--option value ...]\n\n"
         << L"Commands:\n"
+        << L"  keygen     Generate local serial(s) passing IDM's dialog alphabet/modulus math (not server-authorized)\n"
         << L"  build      Rebuild patched IDMan.exe from the exact original; verifies SHA-256 and PE checksum\n"
         << L"  deploy     Copy installed IDM to a portable directory and overwrite its IDMan.exe with the patched build\n"
         << L"  activate   Snapshot registry (first run), clear stale license cache, write registration fields\n"
@@ -801,6 +913,8 @@ void print_help() {
         << L"  --first / --last / --email / --serial   Registration identity (default Codex Research / example serial)\n"
         << L"  --source EXE            build: source binary; --output EXE: build destination\n"
         << L"  --target DIR            install: target install directory\n"
+        << L"  --count N               keygen: number of serials (1..100000, default 1)\n"
+        << L"  --full 1                keygen: also emit a compatible random name/e-mail identity\n"
         << L"  --help                  Show this help; --version print version\n";
 }
 
@@ -1191,6 +1305,7 @@ int guard_loop(const Options& o) {
 }
 
 int run(const Options& o) {
+    if (o.command == L"keygen") return keygen_command(o);
     const fs::path tool_dir = exe_dir();
     const fs::path backup_root = local_appdata() / L"IDM-Reverse" / L"state";
     const fs::path state_path = fs::path(opt(o, L"--state", (backup_root / L"original_state.ini").wstring()));

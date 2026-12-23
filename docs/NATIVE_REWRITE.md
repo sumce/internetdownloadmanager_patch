@@ -197,3 +197,20 @@ v1.3.0 worked while the patched portable process was alive, but it had no owners
 | `IDMan.patched.exe` | 7,244,656 | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
 
 CLI and guard hashes were identical across repeated `/Brepro` builds. GUI layout and logical dimensions are unchanged (1324×1022 actual at 150% DPI); only version/helper wording, intro-log guard note, and binary bytes changed. Evidence screenshots are refreshed for English, Simplified Chinese and Traditional Chinese.
+
+## v1.3.2 — built-in local keygen command
+
+The CLI and guard translation unit now includes `keygen_command`, `generate_serial`, `make_serial_group`, `random_below`, and `random_u32`. It uses `BCryptGenRandom(nullptr, …, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` plus rejection sampling (uniform `[0,bound)`) to generate each of the first four base-37 digits in 0..35, solves the fifth digit modulo 43/23/17/53, rejects residues outside the 36-symbol alphabet or zero, and prints the resulting uppercase `XXXXX-XXXXX-XXXXX-XXXXX` serial. `--count N` (default 1, bounded 1..100000) emits N serials, one per line. `--full 1` emits a `first/last/email/serial` block using a random ASCII name and low-radius `firstInitial.lastNNN@ex.invalid` address that fits the compact GUI field and passes the original dialog's e-mail shape check.
+
+The command runs before install detection, requires no registry access, no network and no deployed runtime. It is compiled identically into `idm_patcher.exe` and `idm_guard.exe` (guard exposes it only if invoked manually with `keygen`; normal guard operation is unchanged). GUI 1.3.2 only changes version/helper labels (`v1.3.2-native • keygen/guard` localized); the GUI itself remains the 880×650 three-language layout, and generated identities can be pasted into its four existing fields. Release screenshots now show a live generated identity (`Margaret Allen`, `m.allen539@ex.invalid`, `0SC0G-XTOMP-H0Q3C-JFCL2`).
+
+### v1.3.2 final binaries
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 509,952 | `be78a52ee2d4296d392b04d91fb421ef3f5c1dbda0b52718291a27c6e649cdbf` |
+| `idm_patcher_gui.exe` | 374,784 | `d216cb5fa735f67f9b8da21c3a9c9d173a74b72a13d105a5f5f1cabbeb328b2a` |
+| `idm_guard.exe` | 510,464 | `2f8f6a573d212477f6a5d786b9055391de319c0f68721268e43a351898019fe3` |
+| `IDMan.patched.exe` | 7,244,656 | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
+
+The keygen is a local math-valid dialog serial generator, not a server-license forgery. See `docs/REVERSE_ENGINEERING.md` §10 for exact derivation and `docs/VERIFICATION.md` §10 for validation.

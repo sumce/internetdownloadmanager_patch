@@ -231,3 +231,51 @@ At 11:39:16 local time:
 GUI language round-trip v1.3.1: Chinese running state → English (`Running • patched PID 39436`, helper `v1.3.1-native + guard ready`) → Traditional (`執行中 • 補丁版 PID 39436`, helper `v1.3.1-native + 啟動守護就緒`) → Simplified. New 1324×1022 screenshots saved as `docs/evidence/gui-dashboard-zh-CN.png` (106,866 bytes), `gui-dashboard-en.png` / `gui-dashboard.png` (85,835 bytes), `gui-dashboard-zh-TW.png` (118,922 bytes).
 
 Not tested in this pass: actual elevated replacement of Program Files (standard-user token still lacks write permission; the in-place code path was inspected, and its guard suppression is by construction), or a reboot/logon cycle (the Run command was verified by direct launch and registry inspection). Custom-location detection remains covered by the v1.3.0 simulation above.
+
+## 10. v1.3.2 — built-in local keygen validation
+
+### 10.1 Reverse-engineered constraints
+
+- IDA decompilation of `sub_525240` showed five lookup digits from 36-symbol alphabet `2YOPB3AQCVUXMNRS97WE0IZD4KLFGHJ8165T` (initialized by `qmemcpy` in `sub_526240`), accumulated as `v = v*37 + digit`.
+- `sub_526240` checks serial length 23, uppercase, hyphens at 5/11/17, each decoded group nonzero, then divisibility by 43, 23, 17, 53 for groups 1–4. It also checks e-mail `@` not first, substring from `@` length >5, and dot after at least one domain char.
+- First implementation attempt exposed a pitfall: radix 37 has values 0..36 but the alphabet only provides digits 0..35. Direct base-37 encoding produced occasional NUL characters (`value%37==36`). It was rejected and replaced by: choose first four digits 0..35, solve fifth `d = (-prefix*37) mod divisor`, accept only d<=35 and value!=0. Final 1,000-output validation had zero invalid characters/residues.
+
+### 10.2 Automated validation
+
+Command: `dist\idm_patcher.exe keygen --count 1000 > generated_serials.txt`.
+
+Python independent check:
+
+```text
+count 1000 unique 1000 nul_or_nonascii 0
+bad [] total_bad 0
+group1: divisor=43, all_divisible=True, all_nonzero=True, min=27434, max=67412089
+group2: divisor=23, all_divisible=True, all_nonzero=True, min=44298, max=67286178
+group3: divisor=17, all_divisible=True, all_nonzero=True, min=51510, max=67373159
+group4: divisor=53, all_divisible=True, all_nonzero=True, min=6254, max=67395966
+```
+
+These extrema were from the earlier validation run before the final minor e-mail shortening; serial generation code afterward was unchanged and revalidated on another 1,000 samples (`checked 1000 unique 1000 bad 0 []`). Old hardcoded default serial local residues: `Q7MRT -> 13997209 mod43=21`, `4VXKP -> 45451728 mod23=2`, `9HZND -> 31486135 mod17=10`, `2WCFJ -> 923735 mod53=51`, so it is not dialog-math valid.
+
+### 10.3 Final samples and identity activation
+
+- `--count 5` sample: `R3G0Z-VAQF7-I2N8U-DYHJA`, `2QNIV-L72ZS-0I7E2-LMK5V`, `QW7V0-GEOZX-S5FN9-E6R65`, `C39C8-HZOAY-GDJDO-QRVMZ`, `GRFMI-BXX4A-FHCJN-JH8KV` (from earlier build with same generator core). All validated.
+- Final `--full 1` sample: `first=Margaret`, `last=Knuth`, `email=m.knuth196@ex.invalid`, `serial=K5NUT-9VJSQ-78I12-KW0NX`.
+- Final GUI live test used another fresh final sample: `Margaret Allen <m.allen539@ex.invalid>`, serial `0SC0G-XTOMP-H0Q3C-JFCL2`. v1.3.2 GUI accepted field edits via accessibility, invoked `idm_patcher.exe start --first Margaret --last Allen --email m.allen539@ex.invalid --serial 0SC0G-XTOMP-H0Q3C-JFCL2 --source-install "C:\Program Files (x86)\Internet Download Manager"`. Engine cleared cache 0, registered identity, armed guard PID324, launched patch PID18140. GUI displayed `v6.43b21 Full • Margaret Allen`, `运行中 • 补丁版 PID 18140`, helper `idm_patcher.exe • v1.3.2-native • 序列号/守护`.
+- Registry after activation: FName `Margaret`, LName `Allen`, Email `m.allen539@ex.invalid`, Serial `0SC0G-XTOMP-H0Q3C-JFCL2`, idmvers `v6.43b21 Full`, ExePath portable runtime. Hidden Full tracker had only Model/Therad; no MData; zero TCP connections owned by IDM.
+- Invalid input check: `keygen --count 0` returned exit1 with `[!] --count must be an integer from 1 to 100000`.
+- `idm_patcher.exe --version` → `idm_patcher 1.3.2-native`; `--help` lists keygen, --count and --full.
+
+### 10.4 Final v1.3.2 binaries and screenshots
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 509,952 | `be78a52ee2d4296d392b04d91fb421ef3f5c1dbda0b52718291a27c6e649cdbf` |
+| `idm_patcher_gui.exe` | 374,784 | `d216cb5fa735f67f9b8da21c3a9c9d173a74b72a13d105a5f5f1cabbeb328b2a` |
+| `idm_guard.exe` | 510,464 | `2f8f6a573d212477f6a5d786b9055391de319c0f68721268e43a351898019fe3` |
+
+`IDMan.patched.exe` unchanged `613679cc…4aa96`. Deployed copies in `%LOCALAPPDATA%\Programs\IDM-Reverse\bin` matched. Live screenshots refreshed at 150% DPI 1324×1022: `gui-dashboard-zh-CN.png` 105,506 bytes, `gui-dashboard-en.png`/`gui-dashboard.png` 85,907 bytes, `gui-dashboard-zh-TW.png` 117,896 bytes, all showing generated identity and running state. GUI language was round-tripped 简体中文→English→繁體中文→简体中文, returning to `lang=ZH_CN`.
+
+### 10.5 Boundary and observed termination fault
+
+The keygen is offline combinatorial output for the local dialog checks only; it is not evidence of a genuine server-accepted license. Separately, during v1.3.2 work Windows WER recorded prior long-running patched PID39436 faulting in `CRYPT32.dll_unloaded` at 11:43:54 after about 372 s; earlier stock and patched runs showed the same fault signature. It was not addressed in v1.3.2. Guard remains alive when the runtime exits; a subsequent launch of the stock icon triggers interception/restart to a patched process. The previous test runtime PID22212 was terminated deliberately via `stop` at 11:45:35, not a crash.

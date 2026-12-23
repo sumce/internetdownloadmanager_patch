@@ -45,7 +45,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const wchar_t* kAppTitle = L"IDM Patch Studio";
-constexpr const wchar_t* kVersion = L"1.3.1";
+constexpr const wchar_t* kVersion = L"1.3.2";
 constexpr const wchar_t* kSourceSha = L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha = L"613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96";
 constexpr const wchar_t* kMainKey = L"Software\\DownloadManager";
@@ -123,9 +123,9 @@ const wchar_t* UiText(int id) {
     switch (id) {
         case ID_TITLE: return L"IDM Patch Studio";
         case ID_SUBTITLE:
-            return TR(L"Native C++20 registration bypass  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1",
-                      L"原生 C++20 注册绕过  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1",
-                      L"原生 C++20 註冊繞過  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.1");
+            return TR(L"Native C++20 registration bypass  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.2",
+                      L"原生 C++20 注册绕过  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.2",
+                      L"原生 C++20 註冊繞過  \u2022  Internet Download Manager 6.43 Build 21 (x86)  \u2022  v1.3.2");
         case ID_LANG_LABEL: return TR(L"Language", L"语言", L"語言");
         case ID_SEC_STATUS: return TR(L"SYSTEM STATUS", L"系统状态", L"系統狀態");
         case ID_SEC_IDENTITY: return TR(L"REGISTRATION IDENTITY", L"注册身份", L"註冊資訊");
@@ -517,7 +517,7 @@ void refresh_status() {
         set_value(ID_VAL_SNAPSHOT, fmt(TR(L"Saved \u2022 %llu bytes", L"已保存 \u2022 %llu 字节", L"已儲存 \u2022 %llu 位元組"), static_cast<unsigned long long>(sz)), kGoodColor);
     } else set_value(ID_VAL_SNAPSHOT, TR(L"Not created yet (made on first activate)", L"尚未创建（首次激活时生成）", L"尚未建立（首次啟用時產生）"), kMutedColor);
     // Helper
-    if (file_exists(g_cli)) set_value(ID_VAL_HELPER, TR(L"idm_patcher.exe \u2022 v1.3.1-native + guard ready", L"idm_patcher.exe \u2022 v1.3.1-native + 启动守护就绪", L"idm_patcher.exe \u2022 v1.3.1-native + 啟動守護就緒"), kGoodColor);
+    if (file_exists(g_cli)) set_value(ID_VAL_HELPER, TR(L"idm_patcher.exe \u2022 v1.3.2-native \u2022 keygen/guard", L"idm_patcher.exe \u2022 v1.3.2-native \u2022 序列号/守护", L"idm_patcher.exe \u2022 v1.3.2-native \u2022 序號/守護"), kGoodColor);
     else set_value(ID_VAL_HELPER, TR(L"Helper CLI not found next to GUI", L"GUI 同目录下未找到辅助程序", L"GUI 同目錄下未找到輔助程式"), kBadColor);
     std::wstring bottom = is_admin()
         ? TR(L"Ready \u2022 Administrator \u2022 All processing stays local", L"就绪 \u2022 管理员权限 \u2022 所有处理均在本地完成", L"就緒 \u2022 管理員權限 \u2022 所有處理均在本機完成")
