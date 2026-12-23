@@ -1,6 +1,6 @@
-﻿# Native C++ Architecture — CLI + Win32 GUI (v1.2.0)
+﻿# Native C++ Architecture — CLI + Win32 GUI (v1.3.0)
 
-Version 1.2.0 ships **two native x64 executables built from C++20/Win32 source**: an automation engine (`idm_patcher.exe`) and a GUI front-end (`idm_patcher_gui.exe`). No Python, no .NET runtime, no third-party packages, no installer framework.
+Version 1.3.0 ships **two native x64 executables built from C++20/Win32 source**: an automation engine (`idm_patcher.exe`) and a GUI front-end (`idm_patcher_gui.exe`). No Python, no .NET runtime, no third-party packages, no installer framework.
 
 ## Why C++ (Win32)
 
@@ -11,10 +11,10 @@ C#/.NET was a viable option, but framework-dependent builds require a compatible
 | Property | CLI helper | GUI |
 |---|---|---|
 | Path | `dist/idm_patcher.exe` | `dist/idm_patcher_gui.exe` |
-| Size | 438,272 bytes | 345,088 bytes |
-| SHA-256 | `e987203b727abf5b8e8fcfce28d6a8a50b05e69cd881fdf8a40a6cc9681ff487` | `d14ff2b250ddd9f47a131cf978bcd457784b3918d9a81dc9b7826ba16d36507f` |
+| Size | 468,480 bytes | 374,784 bytes |
+| SHA-256 | `6228580073044ef35fd18370dbd25ac77920ae22857b82a9d752ac67204bd64a` | `96166f7f8306d1d73e5e83fa0afbc12b81c1c47676424c1c622b348837ee028e` |
 | Subsystem | Windows console (x64 PE32+) | Windows GUI (x64 PE32+) |
-| Version string | `idm_patcher 1.2.0-native` | title/subtitle `v1.2.0` |
+| Version string | `idm_patcher 1.3.0-native` | title/subtitle `v1.3.0` |
 | Compiler | MSVC 19.52, C++20 | MSVC 19.52, C++20 |
 | Flags | `/O2 /MT /EHsc /DUNICODE /D_UNICODE /W3 /utf-8 /Brepro` | same + `/link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED` |
 | CRT | static `/MT` | static `/MT` |
@@ -39,7 +39,7 @@ No runtime redistributable is needed. The GUI's manifest is embedded (no side-by
 
 ### Commands
 
-`build`, `deploy`, `activate`, `start`, **`stop`**, `restore`, `install`, `status`.
+`build`, `deploy`, `activate`, `start`, `stop`, **`detect`**, `restore`, `install`, `status`.
 
 `stop` is intentionally narrow: it only kills `IDMan.exe` whose full image path equals `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM\IDMan.exe` (or `--dest` runtime). It never touches an original installation or unrelated process.
 
@@ -106,7 +106,7 @@ hidden|{79873CC5-...}|MData|3|<hex of original raw bytes>
 - Per-user location keeps machine-specific state out of the git repo; each user restores their own pristine values.
 - `install` stores the original executable at `%LOCALAPPDATA%\IDM-Reverse\state\IDMan.original.exe`.
 
-## Test matrix — final v1.2.0 build
+## Test matrix — v1.2.0 (historical; superseded by the v1.3.0 verification snapshot below)
 
 Executed from medium-integrity copies under `%LOCALAPPDATA%\Programs\IDM-Reverse\bin` and the real patched runtime under `...\Programs\IDM-Reverse\IDM`.
 
@@ -128,3 +128,46 @@ The first native build test ran from `%LOCALAPPDATA%…\bin` because an executab
 ## Build
 
 `src/build.cmd` uses `vswhere.exe` to find the latest Visual Studio with MSVC x64 tools, calls `vcvars64.bat`, compiles and links both executables with `/Brepro`, and removes intermediate `.obj` files. CMakeLists.txt provides equivalent targets. Final artifacts: `dist/idm_patcher.exe`, `dist/idm_patcher_gui.exe`.
+
+
+## v1.3.0 additions
+
+### Installed-location detection (`detect`)
+
+`DetectedInstall detect_install(state_path)` builds an ordered candidate list from independent Windows evidence, then accepts the first candidate that exists and whose SHA-256 equals either the untouched original (`b5d115…01b2`) or project-patched build (`613679…aa96`):
+
+1. Original `ExePath` stored in our per-user backup snapshot. This survives the moment `activate` overwrites live `HKCU\Software\DownloadManager\ExePath` with the portable runtime path and is therefore the most specific custom-install record. Snapshot raw REG_SZ bytes are decoded and validated.
+2. Live `HKCU\Software\DownloadManager\ExePath`, skipped if inside `%LOCALAPPDATA%\Programs\IDM-Reverse`.
+3. Windows Uninstall registry enumeration: HKLM 64-bit view, HKLM 32-bit view (`WOW6432Node`), HKCU. Matches `DisplayName` containing “Internet Download Manager”, `Publisher` containing “Tonec”, or subkey name `Internet Download Manager`. Parses `DisplayIcon`, `InstallLocation`, `UninstallString`; quoted strings, `,0` icon suffixes, `.exe` paths and `Uninstall.exe` all normalize to a directory's `IDMan.exe`.
+4. COM `HKLM/HKCU\...\CLSID\{CDC95B92-E27C-4745-A8C5-64A52A78855D}\InProcServer32` default value (`IDMShellExt64.dll` or `IDMShellExt.dll`) → parent/IDMan.exe, both 32/64 views.
+5. App Paths `...\App Paths\IDMan.exe` default values, HKLM/HKCU both views.
+6. Running `IDMan.exe` process full image path via Toolhelp32 + `QueryFullProcessImageNameW` (our runtime path excluded).
+7. `%ProgramFiles(x86)%\Internet Download Manager` and `%ProgramFiles%\Internet Download Manager` defaults as last resort.
+
+CLI `detect` prints directory, executable, original/patched classification, hash and human-readable evidence string. `detect --quiet 1` prints only the directory (used by GUI). `status` includes install directory/evidence/classification. `build`, `deploy`, `start`, `status`, `install` default to detected path; `--source-install DIR` forces an override.
+
+### Compact DPI-aware layout
+
+Logical client area reduced from 980×872 to 880×650; measured 150%-DPI outer bounds reduced from 1474×1355 to 1324×1022 (~32% less area). Header 68 px; three custom-painted rounded cards at y=96/226/356; four compact status lines in the first card; identity card 100 px; action card 132 px holding primary + 11 secondary buttons across three rows; log viewport 102 px; footer at y=624. All coordinates/font pixel heights pass through `S(v)=lround(v*scale)` with `scale = GetDeviceCaps(LOGPIXELSX)/96`.
+
+### Internationalization (English / 简体中文 / 繁體中文)
+
+- `enum Lang { LANG_EN, LANG_ZH_CN, LANG_ZH_TW }`; inline `TR(en, cn, tw)` macro selects literals. `UiText(id)` centralizes translations for all static labels and buttons. Dynamic status/log/dialog strings use the same macro; `fmt()` provides count/PID formatting.
+- First launch with no `gui.ini`: `GetUserDefaultUILanguage()` → Chinese Simplified for zh-CN/SG, Traditional for zh-TW/HK/MO sublangs, English otherwise.
+- Header `CBS_DROPDOWNLIST` offers English / 简体中文 / 繁體中文. `CBN_SELCHANGE` updates `g_lang`, saves `%LOCALAPPDATA%\IDM-Reverse\state\gui.ini`, rebuilds fonts, re-applies fonts/texts, refreshes status and resets intro log. Window title, tooltip, confirmation boxes, activity log wrapper messages, bottom privilege hint all update live.
+- Font faces: Segoe UI + Consolas for English; Microsoft YaHei UI for Chinese UI and log. Ten HFONT roles are destroyed/recreated on switch and reassigned to every control.
+- `gui.ini` is UTF-8: `lang=ZH_CN|ZH_TW|EN` and optional `install_override=<path>` set by manual Locate.
+
+### Manual Locate fallback
+
+`Locate IDM...` opens `GetOpenFileNameW` filtered to `IDMan.exe`. Selection must hash to original or patched build; otherwise localized error message. Valid selection sets `g_install_override`, persists `gui.ini`, appends a localized log line, and refreshes the install-source row. `g_install_dir` is then passed as `--source-install` to start/deploy/build/status and `--target` to install. Tooltip on the install-source value is updated with `TTM_UPDATETIPTEXTW` to show full path.
+
+### v1.3.0 final verification snapshot
+
+- `idm_patcher 1.3.0-native`: 468,480 bytes, SHA-256 `6228580073044ef35fd18370dbd25ac77920ae22857b82a9d752ac67204bd64a`.
+- `idm_patcher_gui.exe` v1.3.0: 374,784 bytes, SHA-256 `96166f7f8306d1d73e5e83fa0afbc12b81c1c47676424c1c622b348837ee028e`.
+- Normal `detect`: Program Files directory, untouched original hash, evidence per-user backup original ExePath; Windows Uninstall DisplayIcon independently points there when no snapshot exists.
+- Simulated custom install: pristine copy under `%LOCALAPPDATA%\Programs\IDM-Custom-Test\IDM`; test snapshot original ExePath set to it while live ExePath pointed at portable runtime and Windows Uninstall pointed at Program Files. `detect` and `detect --quiet 1` returned the custom directory with original hash. Temporary copy/state removed after test.
+- GUI auto-language on Chinese Windows: 简体中文. Switched live English → 繁體中文 → 简体中文; screenshots `docs/evidence/gui-dashboard-en.png`, `gui-dashboard-zh-CN.png`, `gui-dashboard-zh-TW.png`. `gui.ini` saved `lang=ZH_CN`.
+- GUI Start under 繁體中文: invoked `idm_patcher.exe start ... --source-install "C:\Program Files (x86)\Internet Download Manager"`, launched patched IDM PID 35776, status `執行中 • 補丁版 PID 35776`, Full • Codex Research; switched to 简体中文 showed `运行中 • 补丁版 PID 35776`, `原版校验通过`.
+

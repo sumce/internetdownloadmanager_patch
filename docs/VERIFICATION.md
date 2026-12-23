@@ -123,3 +123,37 @@ Earlier native v1.1 validation (same core patch logic, smaller CLI without `stop
 | Original installation directory patched without elevation | Not done here; GUI/CLI `install` is implemented with backup+atomic replace and reports elevation requirement; verified runtime is the private portable copy |
 | Server-dependent entitlements (updates, support SLA) | Not emulated |
 
+
+
+## 8. v1.3.0 — Multilingual compact GUI + installation detection verification
+
+Final binaries: CLI `idm_patcher.exe` 468,480 bytes SHA-256 `6228580073044ef35fd18370dbd25ac77920ae22857b82a9d752ac67204bd64a` (`1.3.0-native`); GUI `idm_patcher_gui.exe` 374,784 bytes SHA-256 `96166f7f8306d1d73e5e83fa0afbc12b81c1c47676424c1c622b348837ee028e` (`v1.3.0`). Both copied to `%LOCALAPPDATA%\Programs\IDM-Reverse\bin` for medium-integrity tests.
+
+### Installation-source detection
+
+| Test | Observed result |
+|---|---|
+| `idm_patcher.exe --version` | `idm_patcher 1.3.0-native` |
+| Normal `detect` after native backup exists | `[+] install directory: C:\Program Files (x86)\Internet Download Manager`; executable same dir `IDMan.exe`; build untouched original 6.43.21.8; SHA-256 `b5d115…01b2`; evidence `original ExePath saved in per-user backup snapshot`. Live HKCU ExePath pointed at the portable runtime and was correctly ignored |
+| Normal `detect --quiet 1` | exit 0, only `C:\Program Files (x86)\Internet Download Manager` |
+| Normal `status` | install directory Program Files; detected via original ExePath backup; installed hash `b5d115…01b2 (untouched original)`; patched artifact `613679…aa96`; native state path shown |
+| Windows metadata check | HKLM `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Internet Download Manager`: DisplayName Internet Download Manager, Publisher Tonec Inc., DisplayIcon `C:\Program Files (x86)\Internet Download Manager\IDMan.exe`, UninstallString `...\Uninstall.exe`. COM `HKLM\SOFTWARE\Classes\CLSID\{CDC95B92-E27C-4745-A8C5-64A52A78855D}\InProcServer32` default `...\IDMShellExt64.dll`. These independently resolve the same directory when no snapshot exists |
+| Custom-location simulation | Copied pristine installed tree to `%LOCALAPPDATA%\Programs\IDM-Custom-Test\IDM` (hash confirmed `b5d115…01b2`). Created `custom_test_state.ini` from real backup with only `main|ExePath` raw REG_SZ replaced by custom `...\IDM\IDMan.exe`. Live HKCU ExePath still portable runtime; Windows Uninstall still Program Files. `detect --state custom_test_state.ini` returned: install directory `C:\Users\unsia\AppData\Local\Programs\IDM-Custom-Test\IDM`; executable custom; build untouched original; hash `b5d115…01b2`; evidence `original ExePath saved in per-user backup snapshot`. `detect --quiet 1 --state ...` returned exact custom directory. Exit 0 both. Test directory and state file deleted after test |
+| Explicit override check | `detect --quiet 1 --source-install ...\bin` returned exit 1 “no IDMan.exe in --source-install directory” because bin contains helper only; confirms override is honored and validated for IDMan.exe presence |
+
+### Multilingual GUI
+
+| Test | Observed result |
+|---|---|
+| First launch with `gui.ini` absent on Chinese Windows | Auto-selected 简体中文: window title `IDM Patch Studio v1.3.0 - 原生 IDM 补丁工具`; labels 系统状态/安装来源/补丁运行时/授权状态/操作/活动日志; buttons 启动补丁版 IDM etc.; Chinese intro log. Screenshot `gui-dashboard-zh-CN.png` |
+| Live switch to English via accessible ComboBox | Entire UI and window title switched to English, Segoe UI/Consolas fonts applied, intro log reset in English, status recolored/refreshed. Screenshot `gui-dashboard-en.png` |
+| Live switch to 繁體中文 | All headings/status/buttons/log translated: 系統狀態/安裝來源/原版驗證通過/授權狀態/活動日誌; button 啟動補丁版 IDM; screenshot `gui-dashboard-zh-TW.png` |
+| Switch back to 简体中文 | UI returned to Simplified; `%LOCALAPPDATA%\IDM-Reverse\state\gui.ini` contained `lang=ZH_CN`, `install_override=` |
+| Status tooltip/accessibility | Install source accessible `helpText` and tooltip contain full `C:\Program Files (x86)\Internet Download Manager • 原版驗證通過` |
+| Start under 繁體中文 | Pressing 啟動補丁版 IDM invoked native v1.3 engine with detected `--source-install "C:\Program Files (x86)\Internet Download Manager"`; log showed cleared 3 stale values, registered identity, `[+] started patched IDM, pid 35776`, localized `[啟動補丁版 IDM] 執行成功`; status `執行中 • 補丁版 PID 35776`, `v6.43b21 Full • Codex Research`, original verified |
+| Switch to 简体中文 while running | Status `运行中 • 补丁版 PID 35776`, `原版校验通过`, `v6.43b21 Full • Codex Research`, helper `idm_patcher.exe • v1.3.0-native 就绪`; screenshot `gui-dashboard-zh-CN.png` is this running state |
+| Compact layout at 150% DPI | Actual window bounds 1324×1022 versus v1.2 1474×1355 (area reduction ~32%). All 13 buttons, 4 identity fields, 6 status rows, log and footer visible without clipping in all three language screenshots |
+
+### Live state after v1.3 tests
+
+GUI PID 39332 running from `%LOCALAPPDATA%\Programs\IDM-Reverse\bin\idm_patcher_gui.exe`, displaying Simplified Chinese. Patched IDM PID 35776 running from `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM\IDMan.exe`, `Responding=True`, registry `idmvers=v6.43b21 Full`; process checked alive beyond online-validation window with no `MData`/Version hidden values and no active TCP connection (see final session report). Original installed binary remains untouched hash `b5d115…01b2`.

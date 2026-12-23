@@ -14,6 +14,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -33,7 +34,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.2.0-native";
+constexpr const wchar_t* kVersion = L"1.3.0-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
@@ -713,6 +714,7 @@ void print_help() {
         << L"  start      Deploy if needed, activate, and launch the patched runtime (default workflow)\n"
         << L"  restore    Restore registry values saved in the per-user backup state\n"
         << L"  stop       Stop patched IDM processes running from the portable runtime directory\n"
+        << L"  detect     Auto-detect the installed IDM directory (Uninstall, COM, ExePath, backup, process, App Paths)\n"
         << L"  install    Backup and replace the actual installed IDMan.exe in place (Administrator)\n"
         << L"  status     Show hashes and backup state path\n\n"
         << L"Common options:\n"
@@ -724,6 +726,212 @@ void print_help() {
         << L"  --source EXE            build: source binary; --output EXE: build destination\n"
         << L"  --target DIR            install: target install directory\n"
         << L"  --help                  Show this help; --version print version\n";
+}
+
+// ---------------------------------------------------------------------------
+// Installed-location detection
+// ---------------------------------------------------------------------------
+
+std::wstring trim_w(const std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'"' || s[a] == L'\r' || s[a] == L'\n')) ++a;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'"' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
+    return s.substr(a, b - a);
+}
+
+std::wstring lower_wstr(std::wstring s) {
+    for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
+    return s;
+}
+
+bool contains_ci(const std::wstring& haystack, const std::wstring& needle) {
+    return lower_wstr(haystack).find(lower_wstr(needle)) != std::wstring::npos;
+}
+
+std::wstring reg_query_sz(HKEY root, const wchar_t* sub, const wchar_t* name, REGSAM view, bool* ok = nullptr) {
+    if (ok) *ok = false;
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(root, sub, 0, KEY_READ | view, &k) != ERROR_SUCCESS) return L"";
+    DWORD type = 0, cb = 0;
+    std::wstring out;
+    if (RegQueryValueExW(k, name, nullptr, &type, nullptr, &cb) == ERROR_SUCCESS && cb > 0 &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        std::vector<BYTE> data(cb + sizeof(wchar_t), 0);
+        if (RegQueryValueExW(k, name, nullptr, &type, data.data(), &cb) == ERROR_SUCCESS) {
+            out.assign(reinterpret_cast<const wchar_t*>(data.data()));
+            while (!out.empty() && out.back() == L'\0') out.pop_back();
+            if (ok) *ok = true;
+        }
+    }
+    RegCloseKey(k);
+    return out;
+}
+
+std::wstring exe_from_command(std::wstring s) {
+    s = trim_w(s);
+    if (s.empty()) return L"";
+    if (s[0] == L'"') {
+        size_t e = s.find(L'"', 1);
+        return e == std::wstring::npos ? s.substr(1) : s.substr(1, e - 1);
+    }
+    std::wstring low = lower_wstr(s);
+    size_t pos = low.find(L".exe");
+    if (pos != std::wstring::npos) return trim_w(s.substr(0, pos + 4));
+    return s;
+}
+
+struct InstallCandidate {
+    fs::path exe;
+    std::wstring source;
+};
+
+struct DetectedInstall {
+    bool valid = false;
+    fs::path dir;
+    fs::path exe;
+    std::wstring source;
+    std::wstring hash;
+    bool patched = false;
+};
+
+bool is_our_runtime_path(const fs::path& p) {
+    std::wstring low = lower_wstr(p.lexically_normal().wstring());
+    std::wstring mine = lower_wstr(local_appdata() / L"Programs" / L"IDM-Reverse");
+    return low.rfind(mine, 0) == 0;
+}
+
+void push_exe_candidate(std::vector<InstallCandidate>& out, std::wstring raw, const std::wstring& source) {
+    raw = trim_w(raw);
+    if (raw.empty()) return;
+    fs::path p(raw);
+    if (_wcsicmp(p.extension().c_str(), L".exe") != 0) {
+        // InstallLocation or a bare directory
+        p = p / L"IDMan.exe";
+    } else if (_wcsicmp(p.filename().c_str(), L"IDMan.exe") != 0) {
+        // e.g. Uninstall.exe or IDMShellExt64.dll -> parent directory's IDMan.exe
+        p = p.parent_path() / L"IDMan.exe";
+    }
+    if (is_our_runtime_path(p)) return;
+    if (!p.is_absolute()) return;
+    out.push_back({p, source});
+}
+
+void scan_uninstall_root(std::vector<InstallCandidate>& out, HKEY root, REGSAM view) {
+    const wchar_t* base = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    HKEY uk = nullptr;
+    if (RegOpenKeyExW(root, base, 0, KEY_READ | view, &uk) != ERROR_SUCCESS) return;
+    for (DWORD i = 0;; ++i) {
+        wchar_t subname[512];
+        DWORD cch = 512;
+        LONG r = RegEnumKeyExW(uk, i, subname, &cch, nullptr, nullptr, nullptr, nullptr);
+        if (r == ERROR_NO_MORE_ITEMS) break;
+        if (r != ERROR_SUCCESS) continue;
+        std::wstring sub = std::wstring(base) + L"\\" + subname;
+        std::wstring disp = reg_query_sz(root, sub.c_str(), L"DisplayName", view);
+        std::wstring pub = reg_query_sz(root, sub.c_str(), L"Publisher", view);
+        bool match = contains_ci(disp, L"Internet Download Manager") || contains_ci(pub, L"Tonec") ||
+                     _wcsicmp(subname, L"Internet Download Manager") == 0;
+        if (!match) continue;
+        std::wstring icon = reg_query_sz(root, sub.c_str(), L"DisplayIcon", view);
+        std::wstring uninst = reg_query_sz(root, sub.c_str(), L"UninstallString", view);
+        std::wstring loc = reg_query_sz(root, sub.c_str(), L"InstallLocation", view);
+        if (!icon.empty()) push_exe_candidate(out, exe_from_command(icon), L"Windows Uninstall registry (DisplayIcon)");
+        if (!loc.empty()) push_exe_candidate(out, loc, L"Windows Uninstall registry (InstallLocation)");
+        if (!uninst.empty()) push_exe_candidate(out, exe_from_command(uninst), L"Windows Uninstall registry (UninstallString)");
+    }
+    RegCloseKey(uk);
+}
+
+std::vector<std::pair<DWORD, std::wstring>> list_idman_processes() {
+    std::vector<std::pair<DWORD, std::wstring>> out;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return out;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    BOOL ok = Process32FirstW(snap, &pe);
+    while (ok) {
+        if (_wcsicmp(pe.szExeFile, L"IDMan.exe") == 0) {
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (hp) {
+                std::vector<wchar_t> path(32768);
+                DWORD n = static_cast<DWORD>(path.size());
+                if (QueryFullProcessImageNameW(hp, 0, path.data(), &n)) out.emplace_back(pe.th32ProcessID, std::wstring(path.data(), n));
+                CloseHandle(hp);
+            }
+        }
+        ok = Process32NextW(snap, &pe);
+    }
+    CloseHandle(snap);
+    return out;
+}
+
+DetectedInstall detect_install(const fs::path& state_path) {
+    std::vector<InstallCandidate> cands;
+    // 1. Original ExePath saved in our per-user snapshot before activation overwrote it.
+    //    This is the most specific record when IDM was installed to a custom directory.
+    try {
+        if (fs::exists(state_path)) {
+            BackupState st = load_state(state_path);
+            auto it = st.main.find(L"ExePath");
+            if (it != st.main.end() && it->second.present && it->second.type == REG_SZ && it->second.data.size() >= sizeof(wchar_t)) {
+                std::wstring saved(reinterpret_cast<const wchar_t*>(it->second.data.data()));
+                while (!saved.empty() && saved.back() == L'\0') saved.pop_back();
+                push_exe_candidate(cands, saved, L"original ExePath saved in per-user backup snapshot");
+            }
+        }
+    } catch (...) {}
+    // 2. IDM's own ExePath (ignored when it currently points at our portable runtime).
+    std::wstring exepath = reg_query_sz(HKEY_CURRENT_USER, kMainKey, L"ExePath", 0);
+    if (!exepath.empty()) push_exe_candidate(cands, exepath, L"HKCU\\Software\\DownloadManager\\ExePath");
+    // 3. Windows Add/Remove Programs registration (HKLM 64 + 32 views, HKCU).
+    scan_uninstall_root(cands, HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY);
+    scan_uninstall_root(cands, HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY);
+    scan_uninstall_root(cands, HKEY_CURRENT_USER, 0);
+    // 4. COM shell extension registration written by the installer/IDM.
+    const wchar_t* com = L"SOFTWARE\\Classes\\CLSID\\{CDC95B92-E27C-4745-A8C5-64A52A78855D}\\InProcServer32";
+    for (REGSAM v : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        std::wstring dll = reg_query_sz(HKEY_LOCAL_MACHINE, com, nullptr, v);
+        if (!dll.empty()) push_exe_candidate(cands, (fs::path(exe_from_command(dll)).parent_path() / L"IDMan.exe").wstring(), L"COM InProcServer32 registration");
+        dll = reg_query_sz(HKEY_CURRENT_USER, com, nullptr, v);
+        if (!dll.empty()) push_exe_candidate(cands, (fs::path(exe_from_command(dll)).parent_path() / L"IDMan.exe").wstring(), L"HKCU COM InProcServer32 registration");
+    }
+    // 5. App Paths.
+    const wchar_t* apppath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\IDMan.exe";
+    for (REGSAM v : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        std::wstring p = reg_query_sz(HKEY_LOCAL_MACHINE, apppath, nullptr, v);
+        if (!p.empty()) push_exe_candidate(cands, exe_from_command(p), L"HKLM App Paths");
+        p = reg_query_sz(HKEY_CURRENT_USER, apppath, nullptr, v);
+        if (!p.empty()) push_exe_candidate(cands, exe_from_command(p), L"HKCU App Paths");
+    }
+    // 6. Running IDM process (original path only).
+    for (const auto& [pid, path] : list_idman_processes()) {
+        (void)pid;
+        push_exe_candidate(cands, path, L"running IDMan.exe process");
+    }
+    // 7. Default directories as a last resort.
+    for (const wchar_t* env : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
+        wchar_t buf[32768];
+        DWORD n = GetEnvironmentVariableW(env, buf, 32768);
+        if (n && n < 32768) push_exe_candidate(cands, (fs::path(std::wstring(buf, n)) / L"Internet Download Manager" / L"IDMan.exe").wstring(), L"default Program Files location");
+    }
+    for (const auto& c : cands) {
+        std::error_code ec;
+        if (!fs::is_regular_file(c.exe, ec)) continue;
+        std::wstring h;
+        try { h = sha256_file(c.exe); } catch (...) { continue; }
+        if (h == kSourceSha || h == kPatchedSha) {
+            DetectedInstall d;
+            d.valid = true;
+            d.exe = fs::weakly_canonical(c.exe, ec);
+            if (ec) d.exe = c.exe;
+            d.dir = d.exe.parent_path();
+            d.source = c.source;
+            d.hash = h;
+            d.patched = h == kPatchedSha;
+            return d;
+        }
+    }
+    return {};
 }
 
 int stop_patched(const fs::path& dest) {
@@ -774,8 +982,49 @@ int run(const Options& o) {
     const fs::path backup_root = local_appdata() / L"IDM-Reverse" / L"state";
     const fs::path state_path = fs::path(opt(o, L"--state", (backup_root / L"original_state.ini").wstring()));
     const fs::path patched = fs::path(opt(o, L"--patched", (tool_dir / L"IDMan.patched.exe").wstring()));
-    const fs::path install_dir(opt(o, L"--source-install", kDefaultInstall));
     const fs::path dest(opt(o, L"--dest", (local_appdata() / L"Programs" / L"IDM-Reverse" / L"IDM").wstring()));
+    DetectedInstall detected;
+    bool explicit_install = o.kv.count(L"--source-install") != 0;
+    fs::path install_dir;
+    std::wstring install_source;
+    if (explicit_install) {
+        install_dir = fs::path(opt(o, L"--source-install"));
+        install_source = L"--source-install override";
+    } else {
+        detected = detect_install(state_path);
+        if (detected.valid) {
+            install_dir = detected.dir;
+            install_source = detected.source;
+        } else {
+            install_dir = kDefaultInstall;
+            install_source = L"fallback default path (no verified installation detected)";
+        }
+    }
+
+    if (o.command == L"detect") {
+        bool quiet = opt(o, L"--quiet") == L"1";
+        if (explicit_install) {
+            fs::path exe = install_dir / L"IDMan.exe";
+            if (!fs::exists(exe)) throw AppError("no IDMan.exe in --source-install directory");
+            if (quiet) { std::wcout << install_dir.wstring() << L"\n"; return 0; }
+            std::wcout << L"[+] install directory: " << install_dir.wstring() << L"\n"
+                       << L"    executable       : " << exe.wstring() << L"\n"
+                       << L"    sha256           : " << sha256_file(exe) << L"\n"
+                       << L"    evidence         : " << install_source << L"\n";
+            return 0;
+        }
+        if (!detected.valid) {
+            if (quiet) return 1;
+            throw AppError("no verified IDM 6.43.21.8 installation found; use --source-install DIR");
+        }
+        if (quiet) { std::wcout << detected.dir.wstring() << L"\n"; return 0; }
+        std::wcout << L"[+] install directory: " << detected.dir.wstring() << L"\n"
+                   << L"    executable       : " << detected.exe.wstring() << L"\n"
+                   << L"    build            : " << (detected.patched ? L"already patched with this project's build" : L"untouched original 6.43.21.8") << L"\n"
+                   << L"    sha256           : " << detected.hash << L"\n"
+                   << L"    evidence         : " << detected.source << L"\n";
+        return 0;
+    }
 
     if (o.command == L"build") {
         fs::path src = o.kv.count(L"--source") ? fs::path(opt(o, L"--source")) : install_dir / L"IDMan.exe";
@@ -824,7 +1073,8 @@ int run(const Options& o) {
         return 0;
     }
     if (o.command == L"install") {
-        fs::path target_dir(opt(o, L"--target", kDefaultInstall));
+        fs::path target_dir = o.kv.count(L"--target") ? fs::path(opt(o, L"--target"))
+                                                       : (detected.valid ? detected.dir : fs::path(kDefaultInstall));
         fs::path target = target_dir / L"IDMan.exe";
         if (!fs::exists(target)) throw AppError("target IDMan.exe not found");
         if (sha256_file(target) == kPatchedSha) {
@@ -860,8 +1110,13 @@ int run(const Options& o) {
     if (o.command == L"status") {
         fs::path installed = install_dir / L"IDMan.exe";
         std::wcout << L"idm_patcher " << kVersion << L"\n";
-        if (fs::exists(installed)) std::wcout << L"installed exe sha256: " << sha256_file(installed) << L"\n";
-        else std::wcout << L"installed exe: not found\n";
+        std::wcout << L"install directory   : " << install_dir.wstring() << L"\n";
+        std::wcout << L"detected via        : " << install_source << L"\n";
+        if (fs::exists(installed)) {
+            std::wstring h = sha256_file(installed);
+            const wchar_t* kind = h == kSourceSha ? L"untouched original" : (h == kPatchedSha ? L"patched" : L"modified/unsupported");
+            std::wcout << L"installed exe sha256: " << h << L" (" << kind << L")\n";
+        } else std::wcout << L"installed exe: not found\n";
         if (fs::exists(patched)) std::wcout << L"patched exe sha256  : " << sha256_file(patched) << L"\n";
         else std::wcout << L"patched exe: not found\n";
         std::wcout << L"backup state        : " << state_path.wstring()
