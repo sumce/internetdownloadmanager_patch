@@ -1,6 +1,6 @@
 {
   "source_sha256": "b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2",
-  "patched_sha256": "613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96",
+  "patched_sha256": "8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5",
   "patches": [
     {
       "rva": "0x46edb4",
@@ -22,6 +22,13 @@
       "old": "558bec",
       "new": "31c0c3",
       "note": "sub_525170 online serial validation thread -> return 0"
+    },
+    {
+      "rva": "0x53b50",
+      "file_offset": "0x52f50",
+      "old": "558dac",
+      "new": "31c0c3",
+      "note": "sub_453B50 startup licence/registration loader -> return 0"
     }
   ]
 }

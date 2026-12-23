@@ -36,11 +36,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"1.3.2-native";
+constexpr const wchar_t* kVersion = L"1.4.0-native";
 constexpr const wchar_t* kSourceSha =
     L"b5d1156cf5c2503bc87fc8a43a9ba9d87adb21fe7e00d4fd0839fed14f0601b2";
 constexpr const wchar_t* kPatchedSha =
-    L"613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96";
+    L"8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5";
 constexpr const wchar_t* kDefaultInstall =
     L"C:\\Program Files (x86)\\Internet Download Manager";
 constexpr const wchar_t* kMainKey = L"Software\\DownloadManager";
@@ -243,6 +243,8 @@ std::vector<PatchDef> patch_defs() {
          L"sub_44FF00 trial limit dword_86EDB8 -> 0x7FFFFFFF"},
         {0x125170, from_hex(L"558bec"), from_hex(L"31c0c3"),
          L"sub_525170 online serial-validation thread -> return 0"},
+        {0x53B50, from_hex(L"558dac"), from_hex(L"31c0c3"),
+         L"sub_453B50 startup licence/registration loader -> return 0 (no cache/registry adjudication)"},
     };
 }
 
@@ -1377,7 +1379,8 @@ int run(const Options& o) {
     }
     if (o.command == L"start") {
         fs::path exe = dest / L"IDMan.exe";
-        if (!fs::exists(exe)) deploy_runtime(install_dir, dest, patched);
+        if (!fs::exists(exe) || sha256_file(exe) != kPatchedSha)
+            deploy_runtime(install_dir, dest, patched);
         if (sha256_file(exe) != kPatchedSha)
             throw AppError("runtime exe is not the patched build; run deploy first");
         Identity id = default_identity();

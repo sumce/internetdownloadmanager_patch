@@ -279,3 +279,40 @@ These extrema were from the earlier validation run before the final minor e-mail
 ### 10.5 Boundary and observed termination fault
 
 The keygen is offline combinatorial output for the local dialog checks only; it is not evidence of a genuine server-accepted license. Separately, during v1.3.2 work Windows WER recorded prior long-running patched PID39436 faulting in `CRYPT32.dll_unloaded` at 11:43:54 after about 372 s; earlier stock and patched runs showed the same fault signature. It was not addressed in v1.3.2. Guard remains alive when the runtime exits; a subsequent launch of the stock icon triggers interception/restart to a patched process. The previous test runtime PID22212 was terminated deliberately via `stop` at 11:45:35, not a crash.
+
+
+## 11. v1.4.0 — fourth patch stubs startup authorization loader
+
+### 11.1 Observation and patch
+
+At 12:48 investigation showed the v1.3.2 runtime PID18140 had exited at 12:44:04 with WER `CRYPT32.dll_unloaded`; guard PID324 remained (uptime hours). Registry still had generated identity and Full, no MData; no authorization dialog. Static review showed `sub_453B50` still ran from `sub_455080` each launch, reading registry identities/hidden caches and returning enforcement codes 0–12 to a warning/exit switch. IDA original prologue bytes at RVA `0x53B50` are `55 8d ac`; file offset `0x52F50`.
+
+Added fourth patch to engine: `55 8d ac` → `31 c0 c3` (`xor eax,eax; ret`). Generated from pristine installed original with new engine; patched output hash `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5`, checksum `0x006F794D`. Rebuilt again to build/IDMan.rebuild.exe and compared identical SHA-256.
+
+### 11.2 Isolated variant test
+
+Copied runtime tree to `%LOCALAPPDATA%\Programs\IDM-Reverse\IDM-lab`; replaced its IDMan.exe with experimental four-patch build; activated generated identity `Grace Hopper <g.hopper@ex.invalid>` serial `0SC0G-XTOMP-H0Q3C-JFCL2`. Launched PID14620.
+
+- After 3 s: Responding=True, title `Internet Download Manager 6.43`, registry ExePath lab, idmvers `v6.43b21 Full`.
+- Win32 `WM_COMMAND 32786` About inspection: `版本： 6.43 Build 21 (12/19/2026) Full`; `此产品授权给： Grace Hopper`; static serial prefix line displays dots because loader stub no longer populates cosmetic prefix global.
+- Still Responding at 118.7 s uptime. Stopped deliberately for cleanup; lab directory removed. Baseline registry restored with v1.3.2 CLI (`v6.43b21 Trial`, no identity).
+
+### 11.3 Production upgrade/test and final state
+
+- Replaced deployed `bin` tools with final v1.4.0 after restore; copied new IDMan.patched.exe into bin. First start attempt with stale bin payload produced clean `patched binary hash mismatch` (preventing wrong runtime); after installing new payload, `start` automatically logged `[*] refreshing …\IDM-Reverse\IDM`, `[+] portable patched runtime ready`, hash `8d5901…82e5`, cleared0, registered `Margaret Allen`, `[+] background guard armed`, launched patched PID35460. Runtime and bin payload hashes both `8d59018d…82e5`.
+- About inspection PID35460: `版本： 6.43 Build 21 (12/19/2026) Full`, `此产品授权给： Margaret Allen`; serial prefix dots only.
+- Guard PID11248. GUI v1.4.0 PID8532 title `IDM Patch Studio v1.4.0 - 原生 IDM 补丁工具`, status `运行中 • 补丁版 PID 35460`, `v6.43b21 Full • Margaret Allen`, helper `idm_patcher.exe • v1.4.0-native • 序列号/守护`. Language roundtrip EN/TW/CN verified; screenshots saved: zh-CN 113,372 bytes, en/dashboard 85,969 bytes, zh-TW 118,125 bytes (1324×1022).
+- Final checks at 12:55:33+: patched IDM uptime 58 s then continuing; `Responding=True`; registry generated identity and runtime ExePath; hidden Full tracker only Model/Therad, no MData; TCP count0. `keygen --full 1` regression emitted `Frances Lovelace`, `f.lovelace839@ex.invalid`, `K8GWN-T9JMY-LAX4VW-WQSJB`. Run has IDMan patched `/onboot` and IDMGuard command. No new IDMan WER after 12:54 start at snapshot time.
+- Rebuilt portable zip replaced `IDM/IDMan.exe` with four-patch payload; 185 entries, embedded SHA-256 matches standalone, Python zipfile testzip None; new zip bytes12,437,743.
+
+### 11.4 Final v1.4.0 artifacts
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 510,976 | `41f5357635ea6aeaa50837a0e5fc2ad353128841ed6e975daa72ef7dba490437` |
+| `idm_patcher_gui.exe` | 374,784 | `9193691d1645f1a4c69f948675587c0877ba38753c0911394c783f34ed5fe038` |
+| `idm_guard.exe` | 510,976 | `7ff31ef30839ab69181593169128516d81eeb7562ab90a721b647e1269a2a0da` |
+| `IDMan.patched.exe` | 7,244,656 | `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5` |
+| `IDM-6.43.21-patched-portable.zip` | 12,437,743 | `95d47a681a0472695837e52c733ab772f27c0bd07788a198e84e89585c765242` |
+
+Scope note: this neutralizes the startup authorization decision path and online/expiry gates; it does not physically delete every dormant license routine from the PE and does not produce server-valid cryptographic licenses. The sporadic Crypt32 termination fault is separate and still not claimed fixed.

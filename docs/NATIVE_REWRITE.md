@@ -214,3 +214,21 @@ The command runs before install detection, requires no registry access, no netwo
 | `IDMan.patched.exe` | 7,244,656 | `613679ccfc348176d7de243d7ef05ac7a90edf92853033a59e2a7ecdfe54aa96` |
 
 The keygen is a local math-valid dialog serial generator, not a server-license forgery. See `docs/REVERSE_ENGINEERING.md` §10 for exact derivation and `docs/VERIFICATION.md` §10 for validation.
+
+## v1.4.0 — four-patch payload and transparent runtime upgrade
+
+- `patch_defs()` adds RVA `0x53B50` (`55 8d ac` → `31 c0 c3`) for startup authorization loader `sub_453B50`. Code/UI/keygen/guard source is inherited from v1.3.2; version labels now `1.4.0-native` / `v1.4.0`.
+- `kPatchedSha` updated to `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5` in both CLI and GUI; patch-map.json and SHA256SUMS reflect four patches and new payload/ZIP.
+- `start` now checks the portable runtime hash and automatically calls `deploy_runtime` when the runtime is missing **or contains an older patched build**. This upgrades existing v1.3.x installs without manual cleanup. Test: bin old runtime `613679…aa96` was replaced from new `IDMan.patched.exe`, after which `start` launched the four-patch runtime and armed new guard.
+- Rebuilt `IDM-6.43.21-patched-portable.zip` (185 entries, updated embedded `IDM/IDMan.exe`, zip size 12,437,743, SHA-256 `95d47a68…5242`) and verified embedded hash equals standalone payload; CRC test passes.
+
+Final v1.4.0 tools:
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `idm_patcher.exe` | 510,976 | `41f5357635ea6aeaa50837a0e5fc2ad353128841ed6e975daa72ef7dba490437` |
+| `idm_patcher_gui.exe` | 374,784 | `9193691d1645f1a4c69f948675587c0877ba38753c0911394c783f34ed5fe038` |
+| `idm_guard.exe` | 510,976 | `7ff31ef30839ab69181593169128516d81eeb7562ab90a721b647e1269a2a0da` |
+| `IDMan.patched.exe` | 7,244,656 | `8d59018dc9703259a586fb56a304ac0f94e5c061c2edd205749b1e636a1f82e5` |
+
+See `docs/REVERSE_ENGINEERING.md` §11 and `docs/VERIFICATION.md` §11.
